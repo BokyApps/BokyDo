@@ -2,9 +2,7 @@
  * Case-insensitive `*` wildcard matching for names (`#Work*`, `@home*`), without regular
  * expressions. Classic two-pointer matching: at most O(name × pattern), and names are short.
  */
-export function globMatch(pattern: string, name: string): boolean {
-  const p = normalizePattern(pattern);
-  const s = name.toLowerCase();
+function matchNormalized(p: string, s: string): boolean {
   let i = 0;
   let j = 0;
   let star = -1;
@@ -25,6 +23,23 @@ export function globMatch(pattern: string, name: string): boolean {
   }
   while (j < p.length && p[j] === '*') j++;
   return j === p.length;
+}
+
+export function globMatch(pattern: string, name: string): boolean {
+  if (!pattern.includes('*')) {
+    return pattern.length === name.length && pattern.toLowerCase() === name.toLowerCase();
+  }
+  return matchNormalized(normalizePattern(pattern), name.toLowerCase());
+}
+
+/** Pre-normalize `pattern` once when matching against many names. */
+export function globMatcher(pattern: string): (name: string) => boolean {
+  if (!pattern.includes('*')) {
+    const p = pattern.toLowerCase();
+    return (name) => name.length === p.length && name.toLowerCase() === p;
+  }
+  const p = normalizePattern(pattern);
+  return (name) => matchNormalized(p, name.toLowerCase());
 }
 
 /** Lower-cased, with runs of `*` collapsed. */

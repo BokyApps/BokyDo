@@ -213,4 +213,11 @@ describe('embed lines that are not allow-listed', () => {
     expect(hasLinkMark(out)).toBe(false);
     expect(out).not.toContain('<a');
   });
+
+  it('round-trips 300+ distinct preserved blocks via docToMarkdown cleanly', () => {
+    const md = Array.from({ length: 300 }, (_, i) => `Paragraph number ${i}`).join('\n\n');
+    const doc = markdownToDoc(md);
+    expect(docToMarkdown(doc)).toBe(md);
+    expect(docToMarkdown(doc)).toBe(md);
+  });
 });

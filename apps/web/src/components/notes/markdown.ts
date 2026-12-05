@@ -1269,13 +1269,17 @@ interface ParsedSource {
 }
 
 const sourceParseCache = new Map<string, ParsedSource>();
-const SOURCE_PARSE_CACHE_LIMIT = 128;
+const SOURCE_PARSE_CACHE_LIMIT = 1000;
 const SOURCE_PARSE_CACHE_CHARS = 2 * 1024 * 1024;
 let sourceParseCacheChars = 0;
 
 function parseBlockSource(src: string): ParsedSource | null {
   const cached = sourceParseCache.get(src);
-  if (cached) return cached;
+  if (cached) {
+    sourceParseCache.delete(src);
+    sourceParseCache.set(src, cached);
+    return cached;
+  }
   const doc = markdownToDoc(src);
   const blocks = doc.content ?? [];
   const node = blocks.length === 1 ? blocks[0]! : null;
@@ -1283,16 +1287,19 @@ function parseBlockSource(src: string): ParsedSource | null {
     node,
     canonical: node === null ? null : canonicalBlockJson(node),
   };
-  if (sourceParseCacheChars + src.length > SOURCE_PARSE_CACHE_CHARS) {
-    sourceParseCache.clear();
-    sourceParseCacheChars = 0;
+  if (src.length <= SOURCE_PARSE_CACHE_CHARS) {
+    while (
+      sourceParseCache.size >= SOURCE_PARSE_CACHE_LIMIT ||
+      (sourceParseCache.size > 0 && sourceParseCacheChars + src.length > SOURCE_PARSE_CACHE_CHARS)
+    ) {
+      const oldest = sourceParseCache.keys().next().value;
+      if (oldest === undefined) break;
+      sourceParseCache.delete(oldest);
+      sourceParseCacheChars -= oldest.length;
+    }
+    sourceParseCache.set(src, parsed);
+    sourceParseCacheChars += src.length;
   }
-  if (sourceParseCache.size >= SOURCE_PARSE_CACHE_LIMIT) {
-    sourceParseCache.clear();
-    sourceParseCacheChars = 0;
-  }
-  sourceParseCache.set(src, parsed);
-  sourceParseCacheChars += src.length;
   return parsed;
 }
 
@@ -1328,7 +1335,12 @@ function withDefinitions(sep: unknown): string {
  * and two same-family lists on consecutive lines are one list. Review round 3 (H4): the next block
  * must be preserved too, and a table is always followed by a blank line.
  */
-function boundaryAfter(blocks: JSONContent[], index: number, preserved: boolean): string {
+function boundaryAfter(
+  blocks: JSONContent[],
+  index: number,
+  preserved: boolean,
+  nextPreserved: boolean,
+): string {
   const block = blocks[index]!;
   const last = index === blocks.length - 1;
   const next = last ? null : blocks[index + 1]!;
@@ -1350,7 +1362,7 @@ function boundaryAfter(blocks: JSONContent[], index: number, preserved: boolean)
       // A table keeps swallowing lines until a blank one (even a heading becomes a row), so it is
       // only safe to reuse its separator when the stored separator has a blank line in it.
       const safeNeighbour = block.type !== 'table' || /\n\s*\n/.test(stored);
-      if (stillNeighbours && safeNeighbour && blockPreservesSource(next!)) return stored;
+      if (stillNeighbours && safeNeighbour && nextPreserved) return stored;
     }
   }
   if (last) {
@@ -1371,6 +1383,7 @@ function boundaryAfter(blocks: JSONContent[], index: number, preserved: boolean)
 export function docToMarkdown(doc: JSONContent): string {
   const blocks = doc.content ?? [];
   if (blocks.every(isBlankParagraph)) return '';
+  const preserved = blocks.map(blockPreservesSource);
   let out = '';
   const first = blocks[0]!;
   const lead = first.attrs?.lead;
@@ -1378,9 +1391,8 @@ export function docToMarkdown(doc: JSONContent): string {
     out += lead;
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
-    const preserved = blockPreservesSource(block);
-    out += preserved ? String(block.attrs!.src) : serializeBlock(block);
-    out += boundaryAfter(blocks, i, preserved);
+    out += preserved[i] ? String(block.attrs!.src) : serializeBlock(block);
+    out += boundaryAfter(blocks, i, preserved[i]!, preserved[i + 1] ?? false);
   }
   return out;
 }

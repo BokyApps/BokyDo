@@ -6,7 +6,7 @@ import {
   type CommandType,
   type Task,
 } from '@bokydo/shared';
-import { and, asc, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../db/client.js';
 import { newId } from '../db/ids.js';
@@ -353,9 +353,9 @@ const TASK_TOOLS: ToolDefinition[] = [
       const today = await list('today & !overdue');
       const upcoming = await list('7 days & !today & !overdue');
       const ids = [...index.keys()];
-      const done = ids.length
+      const [doneRow] = ids.length
         ? await ctx.db
-            .select({ id: tasks.id })
+            .select({ total: count() })
             .from(tasks)
             .where(
               and(
@@ -365,8 +365,13 @@ const TASK_TOOLS: ToolDefinition[] = [
                 isNull(tasks.deletedAt),
               ),
             )
-        : [];
-      return { overdue, today, next7Days: upcoming, completedLast7Days: done.length };
+        : [{ total: 0 }];
+      return {
+        overdue,
+        today,
+        next7Days: upcoming,
+        completedLast7Days: Number(doneRow?.total ?? 0),
+      };
     },
   },
   {

@@ -88,12 +88,14 @@ export async function reminderDelete(
   args: CommandArgs<'reminder_delete'>,
 ): Promise<void> {
   const [row] = await ctx.tx
-    .select({ id: reminders.id })
+    .select({ id: reminders.id, projectId: tasks.projectId })
     .from(reminders)
+    .innerJoin(tasks, eq(tasks.id, reminders.taskId))
     .where(
       and(eq(reminders.id, args.id), eq(reminders.userId, ctx.userId), isNull(reminders.deletedAt)),
     );
-  if (!row) return fail('not_found', 'reminder');
+  if (!row || (ctx.projectIds && !ctx.projectIds.has(row.projectId)))
+    return fail('not_found', 'reminder');
   // Soft delete: a deleted automatic reminder must not come back on the next task change.
   await ctx.tx
     .update(reminders)

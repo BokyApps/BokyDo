@@ -1,6 +1,6 @@
 import MarkdownIt, { type Token } from 'markdown-it';
 import {
-  redactCensored,
+  redactCensoredPrefix,
   splitMediaWidth,
   type NotePreviewBlock,
   type NotePreviewKind,
@@ -42,16 +42,21 @@ function runFor(text: string, marks: Marks, code = false): NotePreviewRun {
   return run;
 }
 
-const styleOf = ({ text: _text, ...style }: NotePreviewRun) => {
-  void _text;
-  return JSON.stringify(style);
-};
+function sameStyle(a: NotePreviewRun, b: NotePreviewRun): boolean {
+  return (
+    Boolean(a.bold) === Boolean(b.bold) &&
+    Boolean(a.italic) === Boolean(b.italic) &&
+    Boolean(a.strike) === Boolean(b.strike) &&
+    Boolean(a.code) === Boolean(b.code) &&
+    Boolean(a.link) === Boolean(b.link)
+  );
+}
 
 /** Add `run`, merging it into the previous run when the formatting is the same. */
 function appendRun(runs: NotePreviewRun[], run: NotePreviewRun): void {
   if (!run.text) return;
   const last = runs[runs.length - 1];
-  if (last && styleOf(last) === styleOf(run)) last.text += run.text;
+  if (last && sameStyle(last, run)) last.text += run.text;
   else runs.push({ ...run });
 }
 
@@ -142,7 +147,7 @@ function clip(blocks: NotePreviewBlock[]): NotePreviewBlock[] {
 }
 
 export function notePreview(body: string): NotePreviewBlock[] {
-  const source = redactCensored(body).slice(0, PREVIEW_SCAN_CHARS);
+  const source = redactCensoredPrefix(body, PREVIEW_SCAN_CHARS);
   const tokens = parser.parse(source, {});
   const blocks: NotePreviewBlock[] = [];
   const lists: { ordered: boolean; next: number }[] = [];

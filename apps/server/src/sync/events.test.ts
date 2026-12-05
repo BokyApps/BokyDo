@@ -149,6 +149,35 @@ describe.skipIf(!TEST_DATABASE_URL)('sync events (SSE)', () => {
     );
     expect(await openStream(cookieOf(bobClient)).ready).toBe(429);
   });
+
+  it('skips DB queries when no subscribers exist and closes only matching session', async () => {
+    const bus = new EventBus({
+      select: () => {
+        throw new Error('publish queried DB with zero subscribers');
+      },
+    } as never);
+    await bus.publish({ projectIds: new Set(['p1']), userIds: new Set() });
+
+    let closedA = 0;
+    let closedB = 0;
+    const offA = bus.subscribe({
+      userId: 'u1',
+      sessionId: 's1',
+      poke: () => undefined,
+      close: () => closedA++,
+    });
+    const offB = bus.subscribe({
+      userId: 'u1',
+      sessionId: 's2',
+      poke: () => undefined,
+      close: () => closedB++,
+    });
+    bus.closeSession('s1');
+    expect(closedA).toBe(1);
+    expect(closedB).toBe(0);
+    offA?.();
+    offB?.();
+  });
 });
 
 describe.skipIf(!TEST_DATABASE_URL)('sync over HTTP', () => {

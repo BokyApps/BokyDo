@@ -406,4 +406,25 @@ describe.skipIf(!TEST_DATABASE_URL)('reminders: delivery', () => {
     expect(notes[0]!.data).toMatchObject({ late: true });
     expect(await reminderNotes(bob.userId)).toHaveLength(0);
   });
+
+  it('skips notifications for soft-deleted projects and skips write lock when none due', async () => {
+    const task = id();
+    const rem = id();
+    await alice.ok(
+      cmd('task_add', {
+        id: task,
+        projectId: project,
+        content: 'Archived',
+        due: due('2030-02-01', '09:00'),
+      }),
+      cmd('reminder_add', { id: rem, taskId: task, type: 'relative', minutesBefore: 0 }),
+      cmd('project_delete', { id: project }),
+    );
+    const { runDueReminders } = await import('./reminders.js');
+    expect(
+      await runDueReminders(t.db.db, t.app.services.sync, new Date('2030-01-01T00:00:00Z')),
+    ).toBe(0);
+    await tick('2030-02-01T02:05:00Z'); // 09:05 Asia/Phnom_Penh
+    expect(await reminderNotes(alice.userId)).toHaveLength(0);
+  });
 });

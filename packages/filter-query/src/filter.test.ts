@@ -374,3 +374,49 @@ describe('glob', () => {
     );
   });
 });
+
+describe('precompiled evaluator and lexer performance parity', () => {
+  it('matches created: date filters identically across DST transitions and negative epochs', () => {
+    const emptyCatalog: Catalog = { projects: [], sections: [] };
+    const evalCtx = {
+      now: { date: '2026-03-08', time: '10:00' },
+      userId: 'u1',
+      timeZone: 'America/New_York',
+    };
+    const parsed = parseFilter('created: 2026-03-08', {
+      now: evalCtx.now,
+      weekStart: 'monday',
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const resolved = resolveFilter(parsed.queries, emptyCatalog);
+    const fn = matcher(resolved.queries[0]!.node, evalCtx);
+    const makeTask = (createdAt: string): FilterTask => ({
+      projectId: 'p1',
+      sectionId: null,
+      parentId: null,
+      content: 'task',
+      priority: 4,
+      due: null,
+      deadline: null,
+      labels: [],
+      assigneeId: null,
+      assignedById: null,
+      createdAt,
+    });
+    // 2026-03-08 is EST->EDT spring forward in New York (midnight EST = 05:00Z, ends 04:00Z next day)
+    expect(fn(makeTask('2026-03-08T04:59:59.999Z'))).toBe(false);
+    expect(fn(makeTask('2026-03-08T05:00:00.000Z'))).toBe(true);
+    expect(fn(makeTask('2026-03-09T03:59:59.999Z'))).toBe(true);
+    expect(fn(makeTask('2026-03-09T04:00:00.000Z'))).toBe(false);
+    expect(fn(makeTask('1969-12-31T00:00:00.000Z'))).toBe(false);
+  });
+
+  it('lexes long terms with trailing whitespace preserving span bounds', () => {
+    const r = parseFilter(`  search: ${'a'.repeat(150)}${' '.repeat(500)}  & p1 `, CTX);
+    expect(r.ok).toBe(true);
+    const bad = parseFilter(`  ${'x'.repeat(20)}${' '.repeat(200)}  & p1`, CTX);
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect([bad.error.start, bad.error.end]).toEqual([2, 22]);
+  });
+});

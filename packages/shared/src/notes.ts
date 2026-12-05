@@ -281,6 +281,22 @@ const CENSOR_NAME = 'censored';
 /** `\s` for one char: a non-global regex has no state and no backtracking. */
 const CENSOR_WHITESPACE = /\s/;
 
+function isCensorWs(text: string, i: number): boolean {
+  const code = text.charCodeAt(i);
+  if (code < 128) return code === 32 || (code >= 9 && code <= 13);
+  return CENSOR_WHITESPACE.test(text.charAt(i));
+}
+
+function matchesCensorName(text: string, start: number): boolean {
+  if (start + 8 > text.length) return false;
+  for (let k = 0; k < 8; k++) {
+    let c = text.charCodeAt(start + k);
+    if (c >= 65 && c <= 90) c += 32;
+    if (c !== CENSOR_NAME.charCodeAt(k)) return false;
+  }
+  return true;
+}
+
 /**
  * Replace anything that looks like the start of a censored span with the placeholder. This is
  * deliberately lenient: `{{` + optional whitespace + `censored` in any case, then everything up
@@ -293,11 +309,12 @@ const CENSOR_WHITESPACE = /\s/;
  * note bodies are attacker-controlled up to 512 KiB.
  */
 export function redactCensored(text: string): string {
-  if (!text.includes('{{')) return text;
+  const firstOpen = text.indexOf('{{');
+  if (firstOpen === -1) return text;
   const parts: string[] = [];
   /** End of the text already copied into `parts`. */
   let copied = 0;
-  let search = 0;
+  let search = firstOpen;
   /** The next `}}` at or after `search`, cached while it is still too far to be a closer. */
   let close = -1;
   let noMoreCloses = false;
@@ -305,8 +322,8 @@ export function redactCensored(text: string): string {
     const open = text.indexOf('{{', search);
     if (open === -1) break;
     let name = open + 2;
-    while (name < text.length && CENSOR_WHITESPACE.test(text.charAt(name))) name++;
-    if (text.slice(name, name + CENSOR_NAME.length).toLowerCase() !== CENSOR_NAME) {
+    while (name < text.length && isCensorWs(text, name)) name++;
+    if (!matchesCensorName(text, name)) {
       // Only one brace is consumed: a span may start at the second `{` of this pair.
       search = open + 1;
       continue;
@@ -330,6 +347,51 @@ export function redactCensored(text: string): string {
   }
   if (parts.length === 0) return text;
   parts.push(text.slice(copied));
+  return parts.join('');
+}
+
+/**
+ * Prefix-bounded version of `redactCensored`: produces the exact same string as
+ * `redactCensored(text).slice(0, maxLen)` without scanning large unredacted tails.
+ */
+export function redactCensoredPrefix(text: string, maxLen: number): string {
+  if (maxLen <= 0) return '';
+  const firstOpen = text.indexOf('{{');
+  if (firstOpen === -1 || firstOpen >= maxLen) return text.slice(0, maxLen);
+  const parts: string[] = [];
+  let copied = 0;
+  let search = firstOpen;
+  let outLen = 0;
+  let close = -1;
+  let noMoreCloses = false;
+  while (search < text.length) {
+    const open = text.indexOf('{{', search);
+    if (open === -1 || outLen + (open - copied) >= maxLen) break;
+    let name = open + 2;
+    while (name < text.length && isCensorWs(text, name)) name++;
+    if (!matchesCensorName(text, name)) {
+      search = open + 1;
+      continue;
+    }
+    const after = name + CENSOR_NAME.length;
+    outLen += open - copied + CENSOR_PLACEHOLDER.length;
+    parts.push(text.slice(copied, open), CENSOR_PLACEHOLDER);
+    if (outLen >= maxLen) {
+      const joined = parts.join('');
+      return joined.length === maxLen ? joined : joined.slice(0, maxLen);
+    }
+    if (!noMoreCloses && (close === -1 || close < after)) {
+      close = text.indexOf('}}', after);
+      if (close === -1) noMoreCloses = true;
+    }
+    if (close === -1) return parts.join('').slice(0, maxLen);
+    const end = close + 2;
+    close = -1;
+    copied = end;
+    search = end;
+  }
+  if (parts.length === 0) return text.slice(0, maxLen);
+  parts.push(text.slice(copied, copied + (maxLen - outLen)));
   return parts.join('');
 }
 
@@ -456,9 +518,10 @@ function snippetLine(raw: string): string {
 export function noteSnippet(body: string): string {
   const lines: string[] = [];
   let inFence = false;
-  for (const raw of redactCensored(body)
-    .slice(0, SNIPPET_SCAN_CHARS)
-    .split('\n', SNIPPET_SCAN_LINES)) {
+  for (const raw of redactCensoredPrefix(body, SNIPPET_SCAN_CHARS).split(
+    '\n',
+    SNIPPET_SCAN_LINES,
+  )) {
     if (SNIPPET_FENCE.test(raw)) inFence = !inFence;
     else if (inFence) lines.push(raw.slice(0, SNIPPET_LINE_CHARS).replace(WHITESPACE, ' ').trim());
     else if (!isTableRule(raw)) lines.push(snippetLine(raw));

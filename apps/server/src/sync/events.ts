@@ -17,6 +17,7 @@ export interface Subscriber {
  */
 export class EventBus {
   private readonly byUser = new Map<string, Set<Subscriber>>();
+  private readonly bySession = new Map<string, Set<Subscriber>>();
   static readonly MAX_STREAMS_PER_USER = 10;
 
   constructor(private readonly db: Database) {}
@@ -26,14 +27,20 @@ export class EventBus {
     if (set.size >= EventBus.MAX_STREAMS_PER_USER) return null;
     set.add(sub);
     this.byUser.set(sub.userId, set);
+    const sessionSet = this.bySession.get(sub.sessionId) ?? new Set();
+    sessionSet.add(sub);
+    this.bySession.set(sub.sessionId, sessionSet);
     return () => {
       set.delete(sub);
       if (set.size === 0) this.byUser.delete(sub.userId);
+      sessionSet.delete(sub);
+      if (sessionSet.size === 0) this.bySession.delete(sub.sessionId);
     };
   }
 
   /** Called after a command commits. */
   async publish(affected: Affected): Promise<void> {
+    if (this.byUser.size === 0) return;
     const userIds = new Set(affected.userIds);
     if (affected.projectIds.size) {
       const members = await this.db
@@ -46,8 +53,7 @@ export class EventBus {
   }
 
   closeSession(sessionId: string): void {
-    for (const set of this.byUser.values())
-      for (const sub of set) if (sub.sessionId === sessionId) sub.close();
+    for (const sub of this.bySession.get(sessionId) ?? []) sub.close();
   }
 
   closeUser(userId: string): void {

@@ -28,7 +28,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     if (!latest?.action) return;
     const onKey = (e: KeyboardEvent) => {
       const typing =
-        e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable);
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !typing) {
         e.preventDefault();
         latest.action?.onClick();

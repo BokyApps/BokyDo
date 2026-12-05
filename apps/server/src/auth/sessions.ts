@@ -73,13 +73,17 @@ export class SessionStore {
     return { token, session };
   }
 
-  /** Resolve a cookie token to a live session, sliding the idle window. */
-  async lookup(token: string): Promise<SessionContext | null> {
+  /** Resolve a cookie token to a live session, sliding the idle window unless `touch: false`. */
+  async lookup(token: string, opts: { touch?: boolean } = {}): Promise<SessionContext | null> {
     if (token.length < 32 || token.length > 128) return null;
-    return this.lookupById(this.idFor(token));
+    return this.lookupById(this.idFor(token), opts);
   }
 
-  private async lookupById(id: string): Promise<SessionContext | null> {
+  private async lookupById(
+    id: string,
+    opts: { touch?: boolean } = {},
+  ): Promise<SessionContext | null> {
+    const touch = opts.touch ?? true;
     const [row] = await this.db
       .select({
         id: sessions.id,
@@ -108,7 +112,7 @@ export class SessionStore {
       await this.db.delete(sessions).where(eq(sessions.id, id));
       return null;
     }
-    if (now - row.lastSeenAt.getTime() > TOUCH_INTERVAL_MS) {
+    if (touch && now - row.lastSeenAt.getTime() > TOUCH_INTERVAL_MS) {
       const idleExpiresAt = new Date(
         Math.min(
           now + this.settings.get('security.sessionIdleDays') * DAY_MS,

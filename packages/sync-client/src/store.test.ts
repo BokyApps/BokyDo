@@ -392,3 +392,59 @@ describe('preferences reducer', () => {
     expect(n.digest).toEqual(DEFAULT_PREFERENCES.notifications.digest);
   });
 });
+
+describe('incremental structural sharing', () => {
+  it('reuses untouched maps on single-task delta while still dropping cascade orphans on removals', () => {
+    const task: Task = {
+      id: 't1',
+      projectId: 'inbox',
+      sectionId: null,
+      parentId: null,
+      content: 'One',
+      description: '',
+      priority: 4,
+      due: null,
+      deadline: null,
+      durationMinutes: null,
+      labels: [],
+      assigneeId: null,
+      assignedById: null,
+      childOrder: 'a0',
+      isCompleted: false,
+      completedAt: null,
+      createdById: 'u1',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+    const sub: Task = { ...task, id: 't2', parentId: 't1', content: 'Sub' };
+    const s0 = applyServerResponse(
+      emptyState(),
+      response({ fullSync: true, projects: [INBOX], tasks: [task] }),
+    );
+    const s1 = applyServerResponse(s0, response({ tasks: [sub] }));
+    expect(s1.projects).toBe(s0.projects);
+    expect(s1.labels).toBe(s0.labels);
+    expect(s1.tasks).not.toBe(s0.tasks);
+    expect(s1.tasks.get('t2')?.parentId).toBe('t1');
+    expect(s0.tasks.has('t2')).toBe(false);
+
+    // Deleting parent task in delta cascades to child subtask without mutating s1.
+    const s2 = applyServerResponse(
+      s1,
+      response({
+        removed: {
+          projects: [],
+          sections: [],
+          tasks: ['t1'],
+          labels: [],
+          filters: [],
+          comments: [],
+          reminders: [],
+        },
+      }),
+    );
+    expect(s2.tasks.has('t1')).toBe(false);
+    expect(s2.tasks.has('t2')).toBe(false);
+    expect(s1.tasks.has('t2')).toBe(true);
+  });
+});

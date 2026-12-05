@@ -100,32 +100,178 @@ export function draftOf(state: SyncState): Draft {
 
 /** Merge a server response into confirmed state. */
 export function applyServerResponse(state: SyncState, res: SyncResponse): SyncState {
-  const d = res.fullSync ? draftOf(emptyState()) : draftOf(state);
-  d.user = res.user;
-  d.collaborators = new Map(res.collaborators.map((c) => [c.id, c]));
-  d.members = res.members;
-  d.invitations = res.invitations;
-  d.notifications = res.notifications;
-  d.unreadNotifications = res.unreadNotifications;
-  d.workspaces = res.workspaces;
-  d.workspaceMembers = res.workspaceMembers;
-  d.folders = res.folders;
-  for (const p of res.projects) d.projects.set(p.id, p);
-  for (const s of res.sections) d.sections.set(s.id, s);
-  for (const t of res.tasks) d.tasks.set(t.id, t);
-  for (const l of res.labels) d.labels.set(l.id, l);
-  for (const f of res.filters) d.filters.set(f.id, f);
-  for (const c of res.comments) d.comments.set(c.id, c);
-  for (const r of res.reminders) d.reminders.set(r.id, r);
-  for (const id of res.removed.projects) d.projects.delete(id);
-  for (const id of res.removed.sections) d.sections.delete(id);
-  for (const id of res.removed.tasks) d.tasks.delete(id);
-  for (const id of res.removed.labels) d.labels.delete(id);
-  for (const id of res.removed.filters) d.filters.delete(id);
-  for (const id of res.removed.comments) d.comments.delete(id);
-  for (const id of res.removed.reminders) d.reminders.delete(id);
-  dropOrphans(d);
-  return d;
+  const collaborators = new Map<string, Collaborator>();
+  for (const c of res.collaborators) collaborators.set(c.id, c);
+
+  if (res.fullSync) {
+    const d = draftOf(emptyState());
+    d.user = res.user;
+    d.collaborators = collaborators;
+    d.members = [...res.members];
+    d.invitations = res.invitations;
+    d.notifications = res.notifications;
+    d.unreadNotifications = res.unreadNotifications;
+    d.workspaces = res.workspaces;
+    d.workspaceMembers = res.workspaceMembers;
+    d.folders = res.folders;
+    for (const p of res.projects) d.projects.set(p.id, p);
+    for (const s of res.sections) d.sections.set(s.id, s);
+    for (const t of res.tasks) d.tasks.set(t.id, t);
+    for (const l of res.labels) d.labels.set(l.id, l);
+    for (const f of res.filters) d.filters.set(f.id, f);
+    for (const c of res.comments) d.comments.set(c.id, c);
+    for (const r of res.reminders) d.reminders.set(r.id, r);
+    for (const id of res.removed.projects) d.projects.delete(id);
+    for (const id of res.removed.sections) d.sections.delete(id);
+    for (const id of res.removed.tasks) d.tasks.delete(id);
+    for (const id of res.removed.labels) d.labels.delete(id);
+    for (const id of res.removed.filters) d.filters.delete(id);
+    for (const id of res.removed.comments) d.comments.delete(id);
+    for (const id of res.removed.reminders) d.reminders.delete(id);
+    dropOrphans(d);
+    return d;
+  }
+
+  let projects = state.projects as Map<string, Project>;
+  let sections = state.sections as Map<string, Section>;
+  let tasks = state.tasks as Map<string, Task>;
+  let labels = state.labels as Map<string, Label>;
+  let filters = state.filters as Map<string, Filter>;
+  let comments = state.comments as Map<string, Comment>;
+  let reminders = state.reminders as Map<string, Reminder>;
+
+  let projectsCloned = false;
+  let sectionsCloned = false;
+  let tasksCloned = false;
+  let labelsCloned = false;
+  let filtersCloned = false;
+  let commentsCloned = false;
+  let remindersCloned = false;
+
+  const wProjects = () =>
+    projectsCloned ? projects : ((projectsCloned = true), (projects = new Map(projects)));
+  const wSections = () =>
+    sectionsCloned ? sections : ((sectionsCloned = true), (sections = new Map(sections)));
+  const wTasks = () => (tasksCloned ? tasks : ((tasksCloned = true), (tasks = new Map(tasks))));
+  const wLabels = () =>
+    labelsCloned ? labels : ((labelsCloned = true), (labels = new Map(labels)));
+  const wFilters = () =>
+    filtersCloned ? filters : ((filtersCloned = true), (filters = new Map(filters)));
+  const wComments = () =>
+    commentsCloned ? comments : ((commentsCloned = true), (comments = new Map(comments)));
+  const wReminders = () =>
+    remindersCloned ? reminders : ((remindersCloned = true), (reminders = new Map(reminders)));
+
+  if (res.projects.length > 0 || res.removed.projects.length > 0) {
+    const m = wProjects();
+    for (const p of res.projects) m.set(p.id, p);
+    for (const id of res.removed.projects) m.delete(id);
+  }
+  if (res.sections.length > 0 || res.removed.sections.length > 0) {
+    const m = wSections();
+    for (const s of res.sections) m.set(s.id, s);
+    for (const id of res.removed.sections) m.delete(id);
+  }
+  if (res.tasks.length > 0 || res.removed.tasks.length > 0) {
+    const m = wTasks();
+    for (const t of res.tasks) m.set(t.id, t);
+    for (const id of res.removed.tasks) m.delete(id);
+  }
+  if (res.labels.length > 0 || res.removed.labels.length > 0) {
+    const m = wLabels();
+    for (const l of res.labels) m.set(l.id, l);
+    for (const id of res.removed.labels) m.delete(id);
+  }
+  if (res.filters.length > 0 || res.removed.filters.length > 0) {
+    const m = wFilters();
+    for (const f of res.filters) m.set(f.id, f);
+    for (const id of res.removed.filters) m.delete(id);
+  }
+  if (res.comments.length > 0 || res.removed.comments.length > 0) {
+    const m = wComments();
+    for (const c of res.comments) m.set(c.id, c);
+    for (const id of res.removed.comments) m.delete(id);
+  }
+  if (res.reminders.length > 0 || res.removed.reminders.length > 0) {
+    const m = wReminders();
+    for (const r of res.reminders) m.set(r.id, r);
+    for (const id of res.removed.reminders) m.delete(id);
+  }
+
+  let needsFullOrphanPass =
+    res.removed.projects.length > 0 ||
+    res.removed.sections.length > 0 ||
+    res.removed.tasks.length > 0;
+
+  if (!needsFullOrphanPass) {
+    for (const s of res.sections) {
+      if (!projects.has(s.projectId)) {
+        needsFullOrphanPass = true;
+        break;
+      }
+    }
+  }
+  if (!needsFullOrphanPass) {
+    for (const t of res.tasks) {
+      if (
+        !projects.has(t.projectId) ||
+        (t.sectionId && !sections.has(t.sectionId)) ||
+        (t.parentId && !tasks.has(t.parentId))
+      ) {
+        needsFullOrphanPass = true;
+        break;
+      }
+    }
+  }
+
+  if (needsFullOrphanPass) {
+    const d: Draft = {
+      user: res.user,
+      collaborators,
+      members: [...res.members],
+      invitations: res.invitations,
+      notifications: res.notifications,
+      unreadNotifications: res.unreadNotifications,
+      workspaces: res.workspaces,
+      workspaceMembers: res.workspaceMembers,
+      folders: res.folders,
+      projects,
+      sections: wSections(),
+      tasks: wTasks(),
+      labels,
+      filters,
+      comments: wComments(),
+      reminders: wReminders(),
+    };
+    dropOrphans(d);
+    return d;
+  }
+
+  for (const c of res.comments) {
+    if (!projects.has(c.projectId) || (c.taskId && !tasks.has(c.taskId))) wComments().delete(c.id);
+  }
+  for (const r of res.reminders) {
+    if (!tasks.has(r.taskId)) wReminders().delete(r.id);
+  }
+
+  return {
+    user: res.user,
+    collaborators,
+    members: [...res.members],
+    invitations: res.invitations,
+    notifications: res.notifications,
+    unreadNotifications: res.unreadNotifications,
+    workspaces: res.workspaces,
+    workspaceMembers: res.workspaceMembers,
+    folders: res.folders,
+    projects,
+    sections,
+    tasks,
+    labels,
+    filters,
+    comments,
+    reminders,
+  };
 }
 
 /** `SyncState` with its maps flattened to entry arrays, so it can be stored as JSON or cloned. */

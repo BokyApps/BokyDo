@@ -47,15 +47,22 @@ export function registerSyncRoutes(
   app.get('/api/v1/sync/events', { config }, (req, reply) => {
     const userId = requireUser(req).id;
     const cookie = req.session ? readSessionToken(req) : null;
-    const sessionId = req.session?.id ?? `token:${req.token?.id ?? ''}`;
-    const bearer = req.token ? (req.headers.authorization ?? '').slice('Bearer '.length) : null;
+    const tokenId = req.token?.id ?? null;
+    const sessionId = req.session?.id ?? `token:${tokenId ?? ''}`;
+    const bearer = tokenId ? (req.headers.authorization ?? '').slice('Bearer '.length) : null;
     const stillValid = async () => {
-      if (bearer) {
-        const t = await deps.tokens.authenticate(bearer, 'api');
-        return !!t && t.id === req.token?.id && !t.user.mustChangePassword;
+      if (tokenId) {
+        if (!bearer) return false;
+        const t = await deps.tokens.authenticate(bearer, 'api', { touch: false });
+        return !!t && t.id === tokenId && !t.user.mustChangePassword && !t.user.mustEnrollMfa;
       }
-      const still = cookie ? await deps.sessions.lookup(cookie) : null;
-      return !!still && still.id === sessionId && !still.user.mustChangePassword;
+      const still = cookie ? await deps.sessions.lookup(cookie, { touch: false }) : null;
+      return (
+        !!still &&
+        still.id === sessionId &&
+        !still.user.mustChangePassword &&
+        !still.user.mustEnrollMfa
+      );
     };
     const res = reply.raw;
     let closed = false;

@@ -37,7 +37,19 @@ export function isValidDate(year: number, month: number, day: number): boolean {
   );
 }
 
+const MONTH_DAYS = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
 export function daysInMonth(year: number, month: number): number {
+  if (
+    month >= 1 &&
+    month <= 12 &&
+    year >= 100 &&
+    Number.isInteger(year) &&
+    Number.isInteger(month)
+  ) {
+    if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
+    return MONTH_DAYS[month] ?? 30;
+  }
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
@@ -104,11 +116,15 @@ export function addMinutes(dt: LocalNow, minutes: number): LocalNow {
   return { date: addDays(dt.date, days), time: fromMinutes(total - days * 1440) };
 }
 
-/** Current local date and time in an IANA zone (falls back to UTC for unknown zones). */
-export function localNow(timeZone: string, now: Date = new Date()): LocalNow {
-  let parts: Intl.DateTimeFormatPart[];
+const localFormatterCache = new Map<string, Intl.DateTimeFormat | null>();
+const MAX_TZ_CACHE = 512;
+
+function getLocalFormatter(timeZone: string): Intl.DateTimeFormat | null {
+  let fmt = localFormatterCache.get(timeZone);
+  if (fmt !== undefined) return fmt;
+  if (localFormatterCache.size >= MAX_TZ_CACHE) localFormatterCache.clear();
   try {
-    parts = new Intl.DateTimeFormat('en-CA', {
+    fmt = new Intl.DateTimeFormat('en-CA', {
       timeZone,
       year: 'numeric',
       month: '2-digit',
@@ -116,15 +132,50 @@ export function localNow(timeZone: string, now: Date = new Date()): LocalNow {
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23',
-    }).formatToParts(now);
+    });
   } catch {
-    return localNow('UTC', now);
+    fmt = null;
   }
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
-  return {
-    date: `${get('year')}-${get('month')}-${get('day')}`,
-    time: `${get('hour')}:${get('minute')}`,
-  };
+  localFormatterCache.set(timeZone, fmt);
+  return fmt;
+}
+
+/** Current local date and time in an IANA zone (falls back to UTC for unknown zones). */
+export function localNow(timeZone: string, now: Date = new Date()): LocalNow {
+  if (timeZone === 'UTC') {
+    const y = now.getUTCFullYear();
+    if (y >= 1000 && y <= 9999) {
+      const iso = now.toISOString();
+      return { date: iso.slice(0, 10), time: iso.slice(11, 16) };
+    }
+  }
+  const fmt = getLocalFormatter(timeZone);
+  if (!fmt) return localNow('UTC', now);
+  const formatted = fmt.format(now);
+  if (
+    formatted.length === 17 &&
+    formatted.charCodeAt(4) === 45 &&
+    formatted.charCodeAt(7) === 45 &&
+    formatted.charCodeAt(10) === 44 &&
+    formatted.charCodeAt(11) === 32 &&
+    formatted.charCodeAt(14) === 58
+  ) {
+    return { date: formatted.slice(0, 10), time: formatted.slice(12, 17) };
+  }
+  const parts = fmt.formatToParts(now);
+  let year = '00';
+  let month = '00';
+  let day = '00';
+  let hour = '00';
+  let minute = '00';
+  for (const p of parts) {
+    if (p.type === 'year') year = p.value;
+    else if (p.type === 'month') month = p.value;
+    else if (p.type === 'day') day = p.value;
+    else if (p.type === 'hour') hour = p.value;
+    else if (p.type === 'minute') minute = p.value;
+  }
+  return { date: `${year}-${month}-${day}`, time: `${hour}:${minute}` };
 }
 
 /** Minutes the zone is ahead of UTC at instant `ms` (unknown zones count as UTC). */
@@ -141,11 +192,16 @@ function zoneOffsetMs(timeZone: string, ms: number): number {
  */
 export function zonedInstant(date: string, time: string, timeZone: string): number {
   const wall = toUtc(date) + toMinutes(time) * 60_000;
+  if (timeZone === 'UTC' || getLocalFormatter(timeZone) === null) return wall;
   const before = zoneOffsetMs(timeZone, wall - 86_400_000);
   const after = zoneOffsetMs(timeZone, wall + 86_400_000);
-  const candidates = [wall - before, wall - after].filter(
-    (ms) => ms + zoneOffsetMs(timeZone, ms) === wall,
-  );
-  // No candidate: the time falls in a gap; the pre-transition offset lands just after it.
-  return candidates.length ? Math.min(...candidates) : wall - before;
+  const c1 = wall - before;
+  if (before === after) return c1;
+  const c2 = wall - after;
+  const ok1 = c1 + zoneOffsetMs(timeZone, c1) === wall;
+  const ok2 = c2 + zoneOffsetMs(timeZone, c2) === wall;
+  if (ok1 && ok2) return Math.min(c1, c2);
+  if (ok1) return c1;
+  if (ok2) return c2;
+  return c1;
 }

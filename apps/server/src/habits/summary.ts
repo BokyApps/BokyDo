@@ -9,16 +9,35 @@ export interface HabitRow {
   updatedAt: Date;
 }
 
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
 /** Date-only check-ins are local calendar dates, deliberately independent of task timestamps. */
 export function localDate(now: Date, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(now);
-  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-  return `${part('year')}-${part('month')}-${part('day')}`;
+  let fmt = dateFormatterCache.get(timeZone);
+  if (!fmt) {
+    if (dateFormatterCache.size >= 256) dateFormatterCache.clear();
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    dateFormatterCache.set(timeZone, fmt);
+  }
+  const formatted = fmt.format(now);
+  if (formatted.length === 10 && formatted.charCodeAt(4) === 45 && formatted.charCodeAt(7) === 45) {
+    return formatted;
+  }
+  const parts = fmt.formatToParts(now);
+  let year = '';
+  let month = '';
+  let day = '';
+  for (const p of parts) {
+    if (p.type === 'year') year = p.value;
+    else if (p.type === 'month') month = p.value;
+    else if (p.type === 'day') day = p.value;
+  }
+  return `${year}-${month}-${day}`;
 }
 
 function dateValue(date: string): number {

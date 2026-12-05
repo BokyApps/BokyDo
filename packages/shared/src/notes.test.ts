@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   CENSOR_PLACEHOLDER,
@@ -8,6 +9,7 @@ import {
   parseCensorToken,
   parseEmbedUrl,
   redactCensored,
+  redactCensoredPrefix,
   splitMediaWidth,
   toSearchText,
   utf8Length,
@@ -346,5 +348,30 @@ describe('media widths', () => {
     expect(
       noteSnippet('![photo|300](/api/v1/note-files/123e4567-e89b-12d3-a456-426614174000) caption'),
     ).toBe('photo caption');
+  });
+
+  it('redactCensoredPrefix always matches redactCensored(text).slice(0, maxLen)', () => {
+    const piece = fc.constantFrom(
+      'abc',
+      '{{ ',
+      '{{{',
+      'censored',
+      'CENSORED',
+      ' ',
+      '\n',
+      '}}',
+      'secret',
+    );
+    fc.assert(
+      fc.property(
+        fc.array(piece, { maxLength: 18 }),
+        fc.integer({ min: 0, max: 60 }),
+        (pieces, maxLen) => {
+          const text = pieces.join('');
+          expect(redactCensoredPrefix(text, maxLen)).toBe(redactCensored(text).slice(0, maxLen));
+        },
+      ),
+      { numRuns: 300 },
+    );
   });
 });

@@ -9,7 +9,7 @@ import {
   type Comment,
   type SyncResponse,
 } from '@bokydo/shared';
-import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
 import {
   attachments,
@@ -415,52 +415,56 @@ export class SyncService {
    * whole with every response. Workspace guests see only themselves in a workspace's member list.
    */
   private async team(tx: Tx, userId: string, projectIds: string[]) {
-    const invitations = await pendingInvites(tx, userId);
-    const inbox = await latestNotifications(tx, userId);
-    const mine = await tx
-      .select({ id: workspaces.id, name: workspaces.name, role: workspaceMembers.role })
-      .from(workspaceMembers)
-      .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
-      .where(and(eq(workspaceMembers.userId, userId), isNull(workspaces.deletedAt)));
+    const [invitations, inbox, mine, rows] = await Promise.all([
+      pendingInvites(tx, userId),
+      latestNotifications(tx, userId),
+      tx
+        .select({ id: workspaces.id, name: workspaces.name, role: workspaceMembers.role })
+        .from(workspaceMembers)
+        .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
+        .where(and(eq(workspaceMembers.userId, userId), isNull(workspaces.deletedAt))),
+      projectIds.length
+        ? tx
+            .select({
+              projectId: projectMembers.projectId,
+              userId: projectMembers.userId,
+              role: projectMembers.role,
+              username: users.username,
+            })
+            .from(projectMembers)
+            .innerJoin(users, eq(users.id, projectMembers.userId))
+            .where(inArray(projectMembers.projectId, projectIds))
+        : Promise.resolve([]),
+    ]);
     const full = mine.filter((w) => w.role !== 'guest').map((w) => w.id);
-    const wsRows = full.length
-      ? await tx
-          .select({
-            workspaceId: workspaceMembers.workspaceId,
-            userId: workspaceMembers.userId,
-            role: workspaceMembers.role,
-            username: users.username,
-          })
-          .from(workspaceMembers)
-          .innerJoin(users, eq(users.id, workspaceMembers.userId))
-          .where(inArray(workspaceMembers.workspaceId, full))
-      : [];
-    const folderRows = mine.length
-      ? await tx
-          .select()
-          .from(folders)
-          .where(
-            and(
-              inArray(
-                folders.workspaceId,
-                mine.map((w) => w.id),
+    const [wsRows, folderRows] = await Promise.all([
+      full.length
+        ? tx
+            .select({
+              workspaceId: workspaceMembers.workspaceId,
+              userId: workspaceMembers.userId,
+              role: workspaceMembers.role,
+              username: users.username,
+            })
+            .from(workspaceMembers)
+            .innerJoin(users, eq(users.id, workspaceMembers.userId))
+            .where(inArray(workspaceMembers.workspaceId, full))
+        : Promise.resolve([]),
+      mine.length
+        ? tx
+            .select()
+            .from(folders)
+            .where(
+              and(
+                inArray(
+                  folders.workspaceId,
+                  mine.map((w) => w.id),
+                ),
+                isNull(folders.deletedAt),
               ),
-              isNull(folders.deletedAt),
-            ),
-          )
-      : [];
-    const rows = projectIds.length
-      ? await tx
-          .select({
-            projectId: projectMembers.projectId,
-            userId: projectMembers.userId,
-            role: projectMembers.role,
-            username: users.username,
-          })
-          .from(projectMembers)
-          .innerJoin(users, eq(users.id, projectMembers.userId))
-          .where(inArray(projectMembers.projectId, projectIds))
-      : [];
+            )
+        : Promise.resolve([]),
+    ]);
     const people = new Map(
       [...rows, ...wsRows].map((r) => [r.userId, { id: r.userId, username: r.username }]),
     );
@@ -509,15 +513,33 @@ export class SyncService {
           this.userFilters(tx, userId),
         ])
       : [[], [], [], await this.userLabels(tx, userId), await this.userFilters(tx, userId)];
-    const taskIds = new Set(t.map((x) => x.id));
-    const c = projectIds.length
-      ? (
-          await this.loadComments(
+    const taskIdList = t.map((x) => x.id);
+    const taskIds = new Set(taskIdList);
+    const commentTaskFilter =
+      taskIdList.length === 0
+        ? isNull(comments.taskId)
+        : taskIdList.length <= 10_000
+          ? or(isNull(comments.taskId), inArray(comments.taskId, taskIdList))
+          : undefined;
+    const [rawComments, rawReminders] = await Promise.all([
+      projectIds.length
+        ? this.loadComments(
             tx,
-            and(inArray(comments.projectId, projectIds), isNull(comments.deletedAt)),
+            and(
+              inArray(comments.projectId, projectIds),
+              isNull(comments.deletedAt),
+              commentTaskFilter,
+            ),
           )
-        ).filter((x) => x.taskId === null || taskIds.has(x.taskId))
-      : [];
+        : Promise.resolve([]),
+      this.userReminders(tx, userId, taskIdList),
+    ]);
+    const c =
+      commentTaskFilter === undefined
+        ? rawComments.filter((x) => x.taskId === null || taskIds.has(x.taskId))
+        : rawComments;
+    const remindersOut =
+      taskIdList.length > 10_000 ? rawReminders.filter((r) => taskIds.has(r.taskId)) : rawReminders;
     return {
       projects: p.map((row) => projectToWire(row, member(visible, row.id))),
       sections: s.map(sectionToWire),
@@ -525,7 +547,7 @@ export class SyncService {
       labels: l.map(labelToWire),
       filters: f.map(filterToWire),
       comments: c,
-      reminders: (await this.userReminders(tx, userId)).filter((r) => taskIds.has(r.taskId)),
+      reminders: remindersOut,
       removed: emptyRemoved(),
     };
   }
@@ -569,16 +591,6 @@ export class SyncService {
     }
 
     const isVisible = (projectId: string) => visible.has(projectId);
-    const deletedComments = new Set(
-      ids.comments.size
-        ? (
-            await tx
-              .select({ id: comments.id })
-              .from(comments)
-              .where(and(inArray(comments.id, [...ids.comments]), isNotNull(comments.deletedAt)))
-          ).map((r) => r.id)
-        : [],
-    );
     const load = <T>(set: Set<string>, fn: (list: string[]) => Promise<T[]>) =>
       set.size ? fn([...set]) : Promise.resolve([]);
     const [p, s, t, l, f] = await Promise.all([
@@ -604,9 +616,12 @@ export class SyncService {
     ]);
 
     const c = ids.comments.size
-      ? (await this.loadComments(tx, inArray(comments.id, [...ids.comments]))).filter(
-          (x) => isVisible(x.projectId) && !deletedComments.has(x.id),
-        )
+      ? (
+          await this.loadComments(
+            tx,
+            and(inArray(comments.id, [...ids.comments]), isNull(comments.deletedAt)),
+          )
+        ).filter((x) => isVisible(x.projectId))
       : [];
     const r = ids.reminders.size
       ? (
@@ -661,17 +676,34 @@ export class SyncService {
       );
       out.sections.push(...gs.map(sectionToWire));
       out.tasks.push(...gt.map(taskToWire));
-      const grantedTasks = new Set(gt.map((x) => x.id));
+      const grantedTaskList = gt.map((x) => x.id);
+      const grantedTasks = new Set(grantedTaskList);
+      const commentTaskFilter =
+        grantedTaskList.length === 0
+          ? isNull(comments.taskId)
+          : grantedTaskList.length <= 10_000
+            ? or(isNull(comments.taskId), inArray(comments.taskId, grantedTaskList))
+            : undefined;
+      const [grantedComments, grantedReminders] = await Promise.all([
+        this.loadComments(
+          tx,
+          and(
+            inArray(comments.projectId, newlyVisible),
+            isNull(comments.deletedAt),
+            commentTaskFilter,
+          ),
+        ),
+        this.userReminders(tx, userId, grantedTaskList),
+      ]);
       out.comments.push(
-        ...(
-          await this.loadComments(
-            tx,
-            and(inArray(comments.projectId, newlyVisible), isNull(comments.deletedAt)),
-          )
-        ).filter((x) => x.taskId === null || grantedTasks.has(x.taskId)),
+        ...(commentTaskFilter === undefined
+          ? grantedComments.filter((x) => x.taskId === null || grantedTasks.has(x.taskId))
+          : grantedComments),
       );
       out.reminders.push(
-        ...(await this.userReminders(tx, userId)).filter((x) => grantedTasks.has(x.taskId)),
+        ...(grantedTaskList.length > 10_000
+          ? grantedReminders.filter((x) => grantedTasks.has(x.taskId))
+          : grantedReminders),
       );
     }
     // Revoked projects: tell the client to drop them.
@@ -686,12 +718,15 @@ export class SyncService {
     return { ...out, removed };
   }
 
-  /** The user's live reminders (callers keep those on tasks they send). */
-  private async userReminders(tx: Tx, userId: string) {
+  /** The user's live reminders (filtered in SQL when taskIds fits within PG parameter bounds). */
+  private async userReminders(tx: Tx, userId: string, taskIds?: string[]) {
+    if (taskIds && taskIds.length === 0) return [];
+    const filterTasks =
+      taskIds && taskIds.length <= 10_000 ? inArray(reminders.taskId, taskIds) : undefined;
     const rows = await tx
       .select()
       .from(reminders)
-      .where(and(eq(reminders.userId, userId), isNull(reminders.deletedAt)));
+      .where(and(eq(reminders.userId, userId), isNull(reminders.deletedAt), filterTasks));
     return rows.map(reminderToWire);
   }
 
@@ -699,15 +734,21 @@ export class SyncService {
   private async loadComments(tx: Tx, where: SQL | undefined): Promise<Comment[]> {
     const rows = await tx.select().from(comments).where(where);
     if (rows.length === 0) return [];
-    const reactions = await tx
-      .select()
-      .from(commentReactions)
-      .where(
-        inArray(
-          commentReactions.commentId,
-          rows.map((r) => r.id),
-        ),
-      );
+    const commentIds = rows.map((r) => r.id);
+    const [reactions, files] = await Promise.all([
+      tx.select().from(commentReactions).where(inArray(commentReactions.commentId, commentIds)),
+      tx
+        .select({
+          commentId: attachments.commentId,
+          id: attachments.id,
+          filename: attachments.filename,
+          contentType: attachments.contentType,
+          size: attachments.size,
+        })
+        .from(attachments)
+        .where(and(inArray(attachments.commentId, commentIds), isNull(attachments.deletedAt)))
+        .orderBy(attachments.createdAt),
+    ]);
     const byComment = new Map<string, Comment['reactions']>();
     for (const r of reactions) {
       const map = byComment.get(r.commentId) ?? {};
@@ -715,25 +756,6 @@ export class SyncService {
       (map[emoji] ??= []).push(r.userId);
       byComment.set(r.commentId, map);
     }
-    const files = await tx
-      .select({
-        commentId: attachments.commentId,
-        id: attachments.id,
-        filename: attachments.filename,
-        contentType: attachments.contentType,
-        size: attachments.size,
-      })
-      .from(attachments)
-      .where(
-        and(
-          inArray(
-            attachments.commentId,
-            rows.map((r) => r.id),
-          ),
-          isNull(attachments.deletedAt),
-        ),
-      )
-      .orderBy(attachments.createdAt);
     const filesByComment = new Map<string, Comment['attachments']>();
     for (const { commentId, ...file } of files) {
       if (!commentId) continue;

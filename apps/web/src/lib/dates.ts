@@ -5,14 +5,37 @@ import { localeTag } from './locale.js';
 const parse = (ymd: string) => new Date(`${ymd}T00:00:00Z`);
 const fmt = (d: Date) => d.toISOString().slice(0, 10);
 
+const todayFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const monthFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const weekdayFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getCachedFormatter(
+  cache: Map<string, Intl.DateTimeFormat>,
+  key: string,
+  create: () => Intl.DateTimeFormat,
+): Intl.DateTimeFormat {
+  let fmt = cache.get(key);
+  if (!fmt) {
+    if (cache.size >= 64) cache.clear();
+    fmt = create();
+    cache.set(key, fmt);
+  }
+  return fmt;
+}
+
 export function todayIn(timeZone: string, now = new Date()): string {
   // en-CA formats as YYYY-MM-DD.
-  return new Intl.DateTimeFormat('en-CA', {
+  return getCachedFormatter(
+    todayFormatterCache,
     timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(now);
+    () =>
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }),
+  ).format(now);
 }
 
 export function addDays(ymd: string, n: number): string {
@@ -52,11 +75,17 @@ export function weekdayNames(
   weekStart: Preferences['weekStart'],
   style: 'short' | 'narrow' = 'short',
 ): string[] {
+  const tag = localeTag();
+  const fmtWeekday = getCachedFormatter(
+    weekdayFormatterCache,
+    `${tag ?? ''}:${style}`,
+    () => new Intl.DateTimeFormat(tag, { weekday: style, timeZone: 'UTC' }),
+  );
   const base = parse('2026-01-04'); // a Sunday
   return Array.from({ length: 7 }, (_, i) => {
     const d = new Date(base);
     d.setUTCDate(base.getUTCDate() + ((i + WEEK_START[weekStart]) % 7));
-    return d.toLocaleDateString(localeTag(), { weekday: style, timeZone: 'UTC' });
+    return fmtWeekday.format(d);
   });
 }
 
@@ -73,7 +102,12 @@ export function formatDate(
 ): string {
   const d = parse(ymd);
   const day = d.getUTCDate();
-  const month = d.toLocaleDateString(localeTag(), { month: 'short', timeZone: 'UTC' });
+  const tag = localeTag();
+  const month = getCachedFormatter(
+    monthFormatterCache,
+    tag ?? '',
+    () => new Intl.DateTimeFormat(tag, { month: 'short', timeZone: 'UTC' }),
+  ).format(d);
   const year = withYear ? ` ${d.getUTCFullYear()}` : '';
   if (prefs.dateFormat === 'mdy') return `${month} ${day}${year}`;
   if (prefs.dateFormat === 'ymd')
@@ -97,12 +131,15 @@ export function describeDate(
   if (delta === 0) [label, tone] = ['Today', 'today'];
   else if (delta === 1) [label, tone] = ['Tomorrow', 'tomorrow'];
   else if (delta === -1) label = 'Yesterday';
-  else if (delta > 1 && delta < 7)
-    [label, tone] = [
-      parse(ymd).toLocaleDateString(localeTag(), { weekday: 'long', timeZone: 'UTC' }),
-      'week',
-    ];
-  else label = formatDate(ymd, prefs, ymd.slice(0, 4) !== today.slice(0, 4));
+  else if (delta > 1 && delta < 7) {
+    const tag = localeTag();
+    const fmtWeekday = getCachedFormatter(
+      weekdayFormatterCache,
+      `${tag ?? ''}:long`,
+      () => new Intl.DateTimeFormat(tag, { weekday: 'long', timeZone: 'UTC' }),
+    );
+    [label, tone] = [fmtWeekday.format(parse(ymd)), 'week'];
+  } else label = formatDate(ymd, prefs, ymd.slice(0, 4) !== today.slice(0, 4));
   return { label: time ? `${label} ${formatTime(time, prefs)}` : label, tone };
 }
 

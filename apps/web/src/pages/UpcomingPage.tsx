@@ -41,15 +41,29 @@ export function UpcomingPage() {
   const order = projectOrderIndex(state);
   const byDay = new Map<string, Task[]>();
   for (const t of tasksDueBetween(state, from, addDays(from, DAYS - 1))) {
-    if (t.due) byDay.set(t.due.date, [...(byDay.get(t.due.date) ?? []), t]);
+    if (!t.due) continue;
+    let list = byDay.get(t.due.date);
+    if (!list) byDay.set(t.due.date, (list = []));
+    list.push(t);
   }
   const overdue = weekOf <= today ? todayTasks(state, today).overdue : [];
+  const sortedOverdue = overdue.length ? sortTasks(overdue, 'date', order) : [];
+  const sortedDays = days.map((d) => ({
+    day: d,
+    tasks: sortTasks(byDay.get(d) ?? [], 'date', order),
+  }));
+  const orderedIds = [...sortedOverdue, ...sortedDays.flatMap((d) => d.tasks)].map((t) => t.id);
 
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     const task = state.tasks.get(String(active.id));
     const day = over ? String(over.id).replace(/^day:/, '') : null;
     if (!task || !day || task.due?.date === day) return;
-    actions.reschedule([task], makeDue(day, task.due?.time ?? null, today, prefs));
+    actions.reschedule(
+      [task],
+      task.due?.recurrence
+        ? { ...task.due, date: day }
+        : makeDue(day, task.due?.time ?? null, today, prefs),
+    );
   };
 
   const jump = (d: string) =>
@@ -126,24 +140,25 @@ export function UpcomingPage() {
         })}
       </ul>
       <DndContext sensors={sensors} onDragEnd={onDragEnd}>
-        {overdue.length > 0 && (
+        {sortedOverdue.length > 0 && (
           <section aria-label={t('today.overdue')} className="mb-6">
             <h2 className="border-b border-line pb-1 font-semibold text-danger">
               {t('today.overdue')}
             </h2>
             <ul>
-              {sortTasks(overdue, 'date', order).map((t) => (
-                <DraggableTask key={t.id} task={t} />
+              {sortedOverdue.map((t) => (
+                <DraggableTask key={t.id} task={t} orderedIds={orderedIds} />
               ))}
             </ul>
           </section>
         )}
-        {days.map((d) => (
+        {sortedDays.map(({ day: d, tasks: dayTasks }) => (
           <DaySection
             key={d}
             day={d}
             today={today}
-            tasks={sortTasks(byDay.get(d) ?? [], 'date', order)}
+            tasks={dayTasks}
+            orderedIds={orderedIds}
             refCb={(el) => (el ? dayRefs.current.set(d, el) : dayRefs.current.delete(d))}
           />
         ))}
@@ -156,11 +171,13 @@ function DaySection({
   day,
   today,
   tasks,
+  orderedIds,
   refCb,
 }: {
   day: string;
   today: string;
   tasks: Task[];
+  orderedIds: string[];
   refCb: (el: HTMLElement | null) => void;
 }) {
   const prefs = usePreferences();
@@ -185,7 +202,7 @@ function DaySection({
       <h2 className="border-b border-line pb-1 text-sm font-semibold">{title}</h2>
       <ul>
         {tasks.map((t) => (
-          <DraggableTask key={t.id} task={t} />
+          <DraggableTask key={t.id} task={t} orderedIds={orderedIds} />
         ))}
       </ul>
       <InlineAdd defaults={{ due: makeDue(day, null, today, prefs) }} />
@@ -193,14 +210,14 @@ function DaySection({
   );
 }
 
-function DraggableTask({ task }: { task: Task }) {
+function DraggableTask({ task, orderedIds }: { task: Task; orderedIds: string[] }) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: task.id,
   });
   return (
     <TaskItem
       task={task}
-      orderedIds={[task.id]}
+      orderedIds={orderedIds}
       showProject
       dragHandle={{ attributes, listeners, pointerOnly: true }}
       listItem={{

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { localNow, zonedInstant } from './calendar.js';
+import { daysInMonth, localNow, zonedInstant } from './calendar.js';
 
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16);
 
@@ -33,5 +33,15 @@ describe('zonedInstant', () => {
         expect(localNow(zone, new Date(back))).toEqual(local);
       }
     }
+  });
+
+  it('computes daysInMonth identically across leap, century, and standard years', () => {
+    for (const y of [1900, 2000, 2024, 2025, 2100]) {
+      for (let m = 1; m <= 12; m++) {
+        expect(daysInMonth(y, m)).toBe(new Date(Date.UTC(y, m, 0)).getUTCDate());
+      }
+    }
+    expect(daysInMonth(2026, 0)).toBe(31);
+    expect(daysInMonth(2026, 13)).toBe(31);
   });
 });

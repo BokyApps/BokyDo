@@ -43,6 +43,22 @@ describe('order keys', () => {
     const keys = generateNKeysBetween('a0', 'a1', 20);
     expect([...keys].sort()).toEqual(keys);
     expect(keys.every((k) => k > 'a0' && k < 'a1')).toBe(true);
+
+    const bulk = generateNKeysBetween('a0', 'a1', 400);
+    expect(bulk).toHaveLength(400);
+    expect(bulk.every((k) => k > 'a0' && k < 'a1' && k.length <= 8 && isValidOrderKey(k))).toBe(
+      true,
+    );
+    for (let i = 1; i < bulk.length; i++) expect(bulk[i - 1]! < bulk[i]!).toBe(true);
+
+    expect(generateNKeysBetween('a0', 'a1', 0)).toEqual([]);
+    expect(generateNKeysBetween('a0', 'a1', 1)).toHaveLength(1);
+    const before = generateNKeysBetween(null, 'a0', 200);
+    expect(before.every((k) => k < 'a0' && isValidOrderKey(k))).toBe(true);
+    for (let i = 1; i < before.length; i++) expect(before[i - 1]! < before[i]!).toBe(true);
+    const after = generateNKeysBetween('a0', null, 200);
+    expect(after.every((k) => k > 'a0' && isValidOrderKey(k))).toBe(true);
+    for (let i = 1; i < after.length; i++) expect(after[i - 1]! < after[i]!).toBe(true);
   });
 
   it.each(['', 'a', 'a00', 'a0 ', 'a0;drop', 'é', 'A' + '0'.repeat(26), 'a'.repeat(65)])(

@@ -2,9 +2,11 @@ import { zonedInstant } from '@bokydo/nlp';
 import { resolvePreferences, type Reminder } from '@bokydo/shared';
 import { and, eq, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { notify } from '../notifications/notify.js';
+import type { Database } from '../db/client.js';
 import { newId } from '../db/ids.js';
-import { projectMembers, reminders, tasks, users } from '../db/schema.js';
+import { projectMembers, projects, reminders, tasks, users } from '../db/schema.js';
 import type { ChangeRecorder, Tx } from '../sync/context.js';
+import type { SyncService } from '../sync/sync-service.js';
 
 export type ReminderRow = typeof reminders.$inferSelect;
 type TaskRow = typeof tasks.$inferSelect;
@@ -76,8 +78,10 @@ export async function refreshTaskReminders(
 ): Promise<void> {
   if (taskIds.length === 0) return;
   const taskRows = await tx.select().from(tasks).where(inArray(tasks.id, taskIds));
+  if (taskRows.length === 0) return;
   const existing = await tx.select().from(reminders).where(inArray(reminders.taskId, taskIds));
   const responsible = new Map(taskRows.map((t) => [t.id, t.assigneeId ?? t.createdById]));
+  const projectIds = [...new Set(taskRows.map((t) => t.projectId))];
   const people = await owners(
     tx,
     [
@@ -94,27 +98,32 @@ export async function refreshTaskReminders(
       await tx
         .select({ projectId: projectMembers.projectId, userId: projectMembers.userId })
         .from(projectMembers)
-        .where(
-          inArray(
-            projectMembers.projectId,
-            taskRows.map((t) => t.projectId),
-          ),
-        )
+        .where(inArray(projectMembers.projectId, projectIds))
     ).map((m) => `${m.projectId}:${m.userId}`),
   );
 
-  const live = existing.filter((r) => !r.deletedAt);
+  const byTask = new Map<string, ReminderRow[]>();
+  const live = new Set<ReminderRow>();
+  for (const r of existing) {
+    let list = byTask.get(r.taskId);
+    if (!list) byTask.set(r.taskId, (list = []));
+    list.push(r);
+    if (!r.deletedAt) live.add(r);
+  }
+
   for (const task of taskRows) {
     // No one is responsible for a task whose creator was deleted and which nobody is assigned.
     const owner = responsible.get(task.id) ?? null;
-    const auto = owner ? (people.get(owner)?.auto ?? null) : null;
-    const mine = existing.filter((r) => r.taskId === task.id);
+    const ownerInfo = owner ? people.get(owner) : undefined;
+    const auto = ownerInfo?.auto ?? null;
+    const mine = byTask.get(task.id) ?? [];
     // Automatic reminders of someone else (reassigned) or of a switched-off preference go away.
-    for (const r of mine.filter((r) => r.isAuto && (r.userId !== owner || auto === null))) {
+    for (const r of mine) {
+      if (!r.isAuto || (r.userId === owner && auto !== null)) continue;
       await tx.delete(reminders).where(eq(reminders.id, r.id));
       if (r.deletedAt) continue;
       changes.forUser('reminders', r.id, r.userId);
-      live.splice(live.indexOf(r), 1);
+      live.delete(r);
     }
     if (owner === null || auto === null || task.deletedAt || task.isCompleted || !task.due?.time)
       continue;
@@ -135,27 +144,39 @@ export async function refreshTaskReminders(
     }
     // Your own reminders on the task replace the automatic one.
     if (ownerRows.some((r) => !r.deletedAt)) continue;
-    const row: ReminderRow = {
-      id: newId(),
-      userId: owner,
-      taskId: task.id,
-      type: 'relative',
+    const now = new Date();
+    const rowBase = {
+      type: 'relative' as const,
       minutesBefore: auto,
       date: null,
       time: null,
       timeZone: null,
+    };
+    const fireAt = computeFireAt(rowBase, task, ownerInfo?.zone ?? defaultTimeZone);
+    const passed = fireAt !== null && fireAt.getTime() <= now.getTime();
+    const row: ReminderRow = {
+      id: newId(),
+      userId: owner,
+      taskId: task.id,
+      ...rowBase,
       isAuto: true,
-      fireAt: null,
-      firedFor: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      fireAt,
+      firedFor: passed ? fireAt : null,
+      createdAt: now,
+      updatedAt: now,
       deletedAt: null,
     };
     await tx.insert(reminders).values(row);
-    live.push(row);
+    live.add(row);
     changes.forUser('reminders', row.id, owner);
   }
-  await updateFireTimes(tx, live, new Map(taskRows.map((t) => [t.id, t])), people, defaultTimeZone);
+  await updateFireTimes(
+    tx,
+    [...live],
+    new Map(taskRows.map((t) => [t.id, t])),
+    people,
+    defaultTimeZone,
+  );
 }
 
 async function updateFireTimes(
@@ -238,10 +259,12 @@ export async function fireDueReminders(
         isCompleted: tasks.isCompleted,
         deletedAt: tasks.deletedAt,
       },
+      projectDeleted: projects.deletedAt,
       member: projectMembers.userId,
     })
     .from(reminders)
     .innerJoin(tasks, eq(tasks.id, reminders.taskId))
+    .innerJoin(projects, eq(projects.id, tasks.projectId))
     .leftJoin(
       projectMembers,
       and(
@@ -259,10 +282,11 @@ export async function fireDueReminders(
     .orderBy(reminders.fireAt)
     .limit(batch)
     .for('update', { of: reminders, skipLocked: true });
-  for (const { reminder: r, task, member } of due) {
+  for (const { reminder: r, task, projectDeleted, member } of due) {
     await tx.update(reminders).set({ firedFor: r.fireAt }).where(eq(reminders.id, r.id));
     const late = now.getTime() - (r.fireAt as Date).getTime();
-    if (!member || task.isCompleted || task.deletedAt || late > LATE_LIMIT_MS) continue;
+    if (!member || task.isCompleted || task.deletedAt || projectDeleted || late > LATE_LIMIT_MS)
+      continue;
     await notify(tx, changes, null, {
       userId: r.userId,
       type: 'reminder',
@@ -276,4 +300,29 @@ export async function fireDueReminders(
     });
   }
   return due.length;
+}
+
+/**
+ * Lock-free pre-check wrapper for the background tick: avoids opening a serialized write transaction
+ * when no reminder is due yet.
+ */
+export async function runDueReminders(
+  db: Database,
+  sync: SyncService,
+  now: Date,
+  batch = 200,
+): Promise<number> {
+  const [due] = await db
+    .select({ id: reminders.id })
+    .from(reminders)
+    .where(
+      and(
+        isNull(reminders.deletedAt),
+        lte(reminders.fireAt, now),
+        or(isNull(reminders.firedFor), ne(reminders.firedFor, reminders.fireAt)),
+      ),
+    )
+    .limit(1);
+  if (!due) return 0;
+  return sync.write((tx, changes) => fireDueReminders(tx, changes, now, batch));
 }

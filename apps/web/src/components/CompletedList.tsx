@@ -1,6 +1,6 @@
 import type { Task } from '@bokydo/shared';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useInfiniteQuery } from '@tanstack/react-query';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../lib/api.js';
 import { completedTasksPath } from '../lib/completed.js';
@@ -14,27 +14,20 @@ import { Alert, Button } from './ui.js';
  */
 export function CompletedList({ projectId }: { projectId?: string }) {
   const { t } = useTranslation();
-  const [before, setBefore] = useState<string[]>([]);
-  const pages = useQuery({
-    queryKey: ['completed', projectId ?? 'all', before],
-    // Keep the rows already on screen while the next page loads, so "Show more" doesn't blank them.
-    placeholderData: keepPreviousData,
-    queryFn: async () => {
-      const all: Task[] = [];
-      let cursor: string | null = null;
-      for (let i = 0; i <= before.length; i++) {
-        const res: { tasks: Task[]; nextBefore: string | null } = await api(
-          'GET',
-          completedTasksPath(projectId, cursor),
-        );
-        all.push(...res.tasks);
-        cursor = res.nextBefore;
-        if (!cursor) break;
-      }
-      return { tasks: all, more: cursor };
-    },
+  const pages = useInfiniteQuery({
+    queryKey: ['completed', projectId ?? 'all'],
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) =>
+      api<{ tasks: Task[]; nextBefore: string | null }>(
+        'GET',
+        completedTasksPath(projectId, pageParam),
+      ),
+    getNextPageParam: (last) => last.nextBefore ?? undefined,
   });
-  const tasks = (pages.data?.tasks ?? []).filter((t) => !t.parentId);
+  const tasks = useMemo(
+    () => (pages.data?.pages ?? []).flatMap((p) => p.tasks).filter((t) => !t.parentId),
+    [pages.data],
+  );
 
   if (pages.isPending)
     return (
@@ -58,11 +51,11 @@ export function CompletedList({ projectId }: { projectId?: string }) {
       ) : (
         <p className="py-2 text-sm text-muted">{t('completed.empty')}</p>
       )}
-      {pages.data?.more && (
+      {pages.hasNextPage && (
         <Button
           variant="ghost"
-          busy={pages.isFetching}
-          onClick={() => setBefore([...before, pages.data.more ?? ''])}
+          busy={pages.isFetchingNextPage}
+          onClick={() => void pages.fetchNextPage()}
         >
           {t('completed.showMore')}
         </Button>

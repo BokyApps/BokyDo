@@ -917,10 +917,16 @@ export function registerRestRoutes(
   });
 
   // The contract is public: a public API that hides its own documentation is not much use.
+  let cachedSpec: { url: string | null; doc: ReturnType<typeof buildOpenApiDocument> } | null =
+    null;
   app.get('/api/docs', { config: { access: 'public' } }, async (_req, reply) =>
     reply.type('text/html; charset=utf-8').send(docsHtml()),
   );
-  app.get('/api/docs/openapi.json', { config: { access: 'public' } }, async () =>
-    buildOpenApiDocument(publicUrl()),
-  );
+  app.get('/api/docs/openapi.json', { config: { access: 'public' } }, async () => {
+    const url = publicUrl();
+    if (!cachedSpec || cachedSpec.url !== url) {
+      cachedSpec = { url, doc: buildOpenApiDocument(url) };
+    }
+    return cachedSpec.doc;
+  });
 }

@@ -26,7 +26,7 @@ import { announcementsFor, taskName } from '../lib/dnd-announcements.js';
 import { describeDate, describeDue, TONE_CLASS, todayIn } from '../lib/dates.js';
 import { usePreferences, useSyncState, useTimeZone } from '../lib/sync.js';
 import { useTaskUI, type AddDefaults } from '../lib/task-ui.js';
-import { subtaskProgress } from '../lib/views.js';
+import { commentCountOf, subtaskProgress } from '../lib/views.js';
 import {
   CalendarIcon,
   ChevronIcon,
@@ -324,8 +324,7 @@ export function TaskCard({
   const due = task.due ? describeDue(task.due, today, prefs) : null;
   const deadline = task.deadline ? describeDate(task.deadline, null, today, prefs) : null;
   const project = state.projects.get(task.projectId);
-  let comments = 0;
-  for (const c of state.comments.values()) if (c.taskId === task.id) comments++;
+  const comments = commentCountOf(state, task.id);
   return (
     <div
       onClick={() => ui.openTask(task.id)}
