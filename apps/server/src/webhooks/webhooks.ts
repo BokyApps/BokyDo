@@ -1,6 +1,6 @@
 import type { WebhookDeliveryPayload, WebhookEventName } from '@bokydo/shared';
 import { webhookEventNames } from '@bokydo/shared';
-import { and, asc, count, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, count, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { createHmac } from 'node:crypto';
 import { newToken } from '../auth/tokens.js';
 import type { EncryptedValue } from '../crypto/envelope.js';
@@ -145,14 +145,18 @@ export class Webhooks {
     // for someone who merely shares another project in the same batch.
     const membersOf = new Map<string, Set<string>>();
     const memberIds = new Set<string>();
-    for (const projectId of projectIds) {
-      const members = await tx
-        .select({ userId: projectMembers.userId })
-        .from(projectMembers)
-        .innerJoin(users, eq(users.id, projectMembers.userId))
-        .where(and(eq(projectMembers.projectId, projectId), isNull(users.disabledAt)));
-      membersOf.set(projectId, new Set(members.map((m) => m.userId)));
-      for (const m of members) memberIds.add(m.userId);
+    const memberRows = projectIds.length
+      ? await tx
+          .select({ projectId: projectMembers.projectId, userId: projectMembers.userId })
+          .from(projectMembers)
+          .innerJoin(users, eq(users.id, projectMembers.userId))
+          .where(and(inArray(projectMembers.projectId, projectIds), isNull(users.disabledAt)))
+      : [];
+    for (const m of memberRows) {
+      let set = membersOf.get(m.projectId);
+      if (!set) membersOf.set(m.projectId, (set = new Set()));
+      set.add(m.userId);
+      memberIds.add(m.userId);
     }
     if (memberIds.size === 0) return;
     const subscriptions = await tx
@@ -268,7 +272,8 @@ export class Webhooks {
       .where(
         and(
           eq(webhookDeliveries.subscriptionId, subscription.id),
-          gt(webhookDeliveries.createdAt, hourAgo),
+          isNotNull(webhookDeliveries.lastAttemptAt),
+          gt(webhookDeliveries.lastAttemptAt, hourAgo),
         ),
       );
     if ((recentRow?.recent ?? 0) >= MAX_DELIVERIES_PER_HOUR) {

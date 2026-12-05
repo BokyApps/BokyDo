@@ -47,8 +47,11 @@ export async function listHabits(db: Database, userId: string, defaultTimeZone: 
         .where(eq(habits.ownerUserId, userId))
     : [];
   const byHabit = new Map<string, string[]>();
-  for (const row of dates)
-    byHabit.set(row.habitId, [...(byHabit.get(row.habitId) ?? []), row.date]);
+  for (const row of dates) {
+    let list = byHabit.get(row.habitId);
+    if (!list) byHabit.set(row.habitId, (list = []));
+    list.push(row.date);
+  }
   return {
     today,
     habits: owned.map((h) =>

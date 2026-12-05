@@ -131,6 +131,7 @@ describe('markdown performance (F-025)', () => {
     ['numbered padding', `1. ${' '.repeat(64_000)}${LS}`],
     ['url punctuation', `http://x${'.'.repeat(64_000)}y`],
     ['many urls', 'http://a.b/... '.repeat(4_000)],
+    ['many unclosed brackets', `${'['.repeat(32_000)}](bad)`],
   ])('parses %s in linear time', (_, src) => {
     parseMarkdown(src);
     expect(time(() => parseMarkdown(src))).toBeLessThan(500);
@@ -140,5 +141,14 @@ describe('markdown performance (F-025)', () => {
     expect(parseMarkdown('##   Title  ')[0]).toMatchObject({ t: 'h', level: 2 });
     expect(parseMarkdown('-   item\n- ')[0]).toMatchObject({ t: 'ul' });
     expect(parseMarkdown('#nospace')[0]).toMatchObject({ t: 'p' });
+    expect(parseMarkdown('[bad](bad) [link](https://example.com)')[0]).toMatchObject({
+      t: 'p',
+      c: [
+        [
+          { t: 'text', v: '[bad](bad) ' },
+          { t: 'link', href: 'https://example.com/' },
+        ],
+      ],
+    });
   });
 });

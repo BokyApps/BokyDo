@@ -3,7 +3,140 @@ import type { SyncState } from '@bokydo/sync-client';
 
 export const byOrder = <T extends { childOrder: string }>(a: T, b: T) =>
   a.childOrder < b.childOrder ? -1 : a.childOrder > b.childOrder ? 1 : 0;
-const bySectionOrder = (a: Section, b: Section) => (a.sectionOrder < b.sectionOrder ? -1 : 1);
+const bySectionOrder = (a: Section, b: Section) =>
+  a.sectionOrder < b.sectionOrder ? -1 : a.sectionOrder > b.sectionOrder ? 1 : 0;
+
+const siblingKey = (projectId: string, sectionId: string | null, parentId: string | null) =>
+  `${projectId}\0${sectionId ?? ''}\0${parentId ?? ''}`;
+
+interface SyncIndexes {
+  liveTasks: Task[];
+  tasksByProject: Map<string, Task[]>;
+  childrenByParent: Map<string, Task[]>;
+  subtaskProgressByParent: Map<string, { done: number; total: number }>;
+  sectionsByProject: Map<string, Section[]>;
+  openCountByProject: Map<string, number>;
+  openCountByLabel: Map<string, number>;
+  openSiblingsByGroup: Map<string, Task[]>;
+  commentCountByTask: Map<string, number> | null;
+}
+
+const indexesByState = new WeakMap<SyncState, SyncIndexes>();
+const EMPTY_TASKS: readonly Task[] = [];
+
+function getIndexes(state: SyncState): SyncIndexes {
+  let cached = indexesByState.get(state);
+  if (cached) return cached;
+
+  const live: Task[] = [];
+  const tasksByProject = new Map<string, Task[]>();
+  const childrenByParent = new Map<string, Task[]>();
+  const subtaskProgressByParent = new Map<string, { done: number; total: number }>();
+  const sectionsByProject = new Map<string, Section[]>();
+  const openCountByProject = new Map<string, number>();
+  const openCountByLabel = new Map<string, number>();
+  const openSiblingsByGroup = new Map<string, Task[]>();
+
+  for (const s of state.sections.values()) {
+    if (s.isArchived) continue;
+    let list = sectionsByProject.get(s.projectId);
+    if (!list) sectionsByProject.set(s.projectId, (list = []));
+    list.push(s);
+  }
+  for (const list of sectionsByProject.values()) list.sort(bySectionOrder);
+
+  for (const t of state.tasks.values()) {
+    let byProj = tasksByProject.get(t.projectId);
+    if (!byProj) tasksByProject.set(t.projectId, (byProj = []));
+    byProj.push(t);
+
+    if (t.parentId) {
+      let kids = childrenByParent.get(t.parentId);
+      if (!kids) childrenByParent.set(t.parentId, (kids = []));
+      kids.push(t);
+    }
+
+    if (!t.isCompleted) {
+      const sk = siblingKey(t.projectId, t.sectionId, t.parentId);
+      let sibs = openSiblingsByGroup.get(sk);
+      if (!sibs) openSiblingsByGroup.set(sk, (sibs = []));
+      sibs.push(t);
+    }
+
+    const p = state.projects.get(t.projectId);
+    if (p && !p.isArchived) {
+      live.push(t);
+      if (!t.isCompleted) {
+        openCountByProject.set(t.projectId, (openCountByProject.get(t.projectId) ?? 0) + 1);
+        if (t.labels.length === 1) {
+          const first = t.labels[0];
+          if (first) {
+            const ln = first.toLowerCase();
+            openCountByLabel.set(ln, (openCountByLabel.get(ln) ?? 0) + 1);
+          }
+        } else if (t.labels.length > 1) {
+          const seen = new Set<string>();
+          for (const l of t.labels) {
+            const ln = l.toLowerCase();
+            if (seen.has(ln)) continue;
+            seen.add(ln);
+            openCountByLabel.set(ln, (openCountByLabel.get(ln) ?? 0) + 1);
+          }
+        }
+      }
+    }
+  }
+
+  for (const [parentId, kids] of childrenByParent) {
+    kids.sort(byOrder);
+    let done = 0;
+    for (const k of kids) if (k.isCompleted) done++;
+    subtaskProgressByParent.set(parentId, { done, total: kids.length });
+  }
+  for (const sibs of openSiblingsByGroup.values()) sibs.sort(byOrder);
+
+  cached = {
+    liveTasks: live,
+    tasksByProject,
+    childrenByParent,
+    subtaskProgressByParent,
+    sectionsByProject,
+    openCountByProject,
+    openCountByLabel,
+    openSiblingsByGroup,
+    commentCountByTask: null,
+  };
+  indexesByState.set(state, cached);
+  return cached;
+}
+
+export function commentCountOf(state: SyncState, taskId: string): number {
+  const idx = getIndexes(state);
+  if (!idx.commentCountByTask) {
+    const counts = new Map<string, number>();
+    for (const c of state.comments.values()) {
+      if (c.taskId) counts.set(c.taskId, (counts.get(c.taskId) ?? 0) + 1);
+    }
+    idx.commentCountByTask = counts;
+  }
+  return idx.commentCountByTask.get(taskId) ?? 0;
+}
+
+export function openProjectCount(state: SyncState, projectId: string): number {
+  return getIndexes(state).openCountByProject.get(projectId) ?? 0;
+}
+
+export function openLabelCount(state: SyncState, name: string): number {
+  return getIndexes(state).openCountByLabel.get(name.toLowerCase()) ?? 0;
+}
+
+export function openSiblingsOf(state: SyncState, task: Task): readonly Task[] {
+  return (
+    getIndexes(state).openSiblingsByGroup.get(
+      siblingKey(task.projectId, task.sectionId, task.parentId),
+    ) ?? EMPTY_TASKS
+  );
+}
 
 export interface ProjectNode {
   project: Project;
@@ -37,32 +170,24 @@ export function flattenTree(
 
 /** Tasks the user can act on: live project, not archived. */
 export function liveTasks(state: SyncState): Task[] {
-  return [...state.tasks.values()].filter((t) => {
-    const p = state.projects.get(t.projectId);
-    return p && !p.isArchived;
-  });
+  return getIndexes(state).liveTasks.slice();
 }
 
 export const isOpen = (t: Task) => !t.isCompleted;
 
 export function sectionsOf(state: SyncState, projectId: string): Section[] {
-  return [...state.sections.values()]
-    .filter((s) => s.projectId === projectId && !s.isArchived)
-    .sort(bySectionOrder);
+  return (getIndexes(state).sectionsByProject.get(projectId) ?? []).slice();
 }
 
 export function childrenOf(state: SyncState, parentId: string): Task[] {
-  return [...state.tasks.values()].filter((t) => t.parentId === parentId).sort(byOrder);
+  return (getIndexes(state).childrenByParent.get(parentId) ?? []).slice();
 }
 
 export function subtaskProgress(
   state: SyncState,
   taskId: string,
 ): { done: number; total: number } | null {
-  const kids = childrenOf(state, taskId);
-  return kids.length
-    ? { done: kids.filter((k) => k.isCompleted).length, total: kids.length }
-    : null;
+  return getIndexes(state).subtaskProgressByParent.get(taskId) ?? null;
 }
 
 /** Top-level open tasks of a project, grouped by section (null = no section). */
@@ -71,10 +196,11 @@ export function projectTasks(
   projectId: string,
   showCompleted = false,
 ): Map<string | null, Task[]> {
+  const idx = getIndexes(state);
   const groups = new Map<string | null, Task[]>([[null, []]]);
-  for (const s of sectionsOf(state, projectId)) groups.set(s.id, []);
-  for (const t of state.tasks.values()) {
-    if (t.projectId !== projectId || t.parentId || (!showCompleted && t.isCompleted)) continue;
+  for (const s of idx.sectionsByProject.get(projectId) ?? []) groups.set(s.id, []);
+  for (const t of idx.tasksByProject.get(projectId) ?? EMPTY_TASKS) {
+    if (t.parentId || (!showCompleted && t.isCompleted)) continue;
     const key = t.sectionId && groups.has(t.sectionId) ? t.sectionId : null;
     groups.get(key)?.push(t);
   }
@@ -91,13 +217,14 @@ export function sortTasks(
   projectOrder?: Map<string, number>,
 ): Task[] {
   const due = (t: Task) => (t.due ? `${t.due.date} ${t.due.time ?? '99:99'}` : '9999');
+  const cmpStr = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   const cmp: Record<SortMode, (a: Task, b: Task) => number> = {
     manual: (a, b) =>
       (projectOrder
         ? (projectOrder.get(a.projectId) ?? 0) - (projectOrder.get(b.projectId) ?? 0)
         : 0) || byOrder(a, b),
-    date: (a, b) => due(a).localeCompare(due(b)) || a.priority - b.priority,
-    priority: (a, b) => a.priority - b.priority || due(a).localeCompare(due(b)),
+    date: (a, b) => cmpStr(due(a), due(b)) || a.priority - b.priority,
+    priority: (a, b) => a.priority - b.priority || cmpStr(due(a), due(b)),
     name: (a, b) => a.content.localeCompare(b.content),
   };
   return [...tasks].sort(cmp[mode]);
@@ -113,7 +240,7 @@ export function projectOrderIndex(state: SyncState): Map<string, number> {
 
 /** Today view: overdue and due today (top-level and sub-tasks alike, as in Todoist). */
 export function todayTasks(state: SyncState, today: string) {
-  const open = liveTasks(state).filter((t) => isOpen(t));
+  const open = getIndexes(state).liveTasks.filter(isOpen);
   return {
     overdue: open.filter((t) => t.due && t.due.date < today),
     today: open.filter((t) => t.due?.date === today),
@@ -121,14 +248,16 @@ export function todayTasks(state: SyncState, today: string) {
 }
 
 export function tasksDueBetween(state: SyncState, from: string, to: string): Task[] {
-  return liveTasks(state).filter(
+  return getIndexes(state).liveTasks.filter(
     (t) => isOpen(t) && t.due && t.due.date >= from && t.due.date <= to,
   );
 }
 
 export function labelTasks(state: SyncState, name: string): Task[] {
   const n = name.toLowerCase();
-  return liveTasks(state).filter((t) => isOpen(t) && t.labels.some((l) => l.toLowerCase() === n));
+  return getIndexes(state).liveTasks.filter(
+    (t) => isOpen(t) && t.labels.some((l) => l.toLowerCase() === n),
+  );
 }
 
 /** Every label name in use (personal labels plus names on shared tasks). */

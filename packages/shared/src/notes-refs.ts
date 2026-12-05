@@ -33,7 +33,6 @@ const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-
 const NOTE_HREF = new RegExp(`^bokydo:note/(${UUID})$`);
 const TASK_HREF = new RegExp(`^bokydo:task/(${UUID})$`);
 const FILE_HREF = new RegExp(`^/api/v1/note-files/(${UUID})(?:\\?inline=1)?$`);
-const OPEN_BRACKET = 91;
 
 /**
  * How many `[` characters the parser is given. markdown-it's label scan is linear but with a large
@@ -46,20 +45,17 @@ const MAX_LABEL_OPENERS = 50_000;
 
 /** `body` with every `[` past the budget replaced, so the parser stays bounded on hostile input. */
 function boundedBody(body: string): { text: string; complete: boolean } {
-  let opens = 0;
-  let parts: string[] | null = null;
-  let copied = 0;
-  for (let i = 0; i < body.length; i++) {
-    if (body.charCodeAt(i) !== OPEN_BRACKET) continue;
-    opens++;
-    if (opens <= MAX_LABEL_OPENERS) continue;
-    parts ??= [];
-    parts.push(body.slice(copied, i), 'a');
-    copied = i + 1;
+  let pos = -1;
+  for (let opens = 0; opens < MAX_LABEL_OPENERS; opens++) {
+    pos = body.indexOf('[', pos + 1);
+    if (pos === -1) return { text: body, complete: true };
   }
-  if (!parts) return { text: body, complete: true };
-  parts.push(body.slice(copied));
-  return { text: parts.join(''), complete: false };
+  const next = body.indexOf('[', pos + 1);
+  if (next === -1) return { text: body, complete: true };
+  return {
+    text: body.slice(0, next) + body.slice(next).replace(/\[/g, 'a'),
+    complete: false,
+  };
 }
 
 const parser = new MarkdownIt({ html: false, linkify: false });

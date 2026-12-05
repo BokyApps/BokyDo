@@ -5,7 +5,7 @@ import { todayIn } from '../lib/dates.js';
 import { useFilter } from '../lib/filters.js';
 import { useSyncState, useTimeZone } from '../lib/sync.js';
 import { useTaskUI } from '../lib/task-ui.js';
-import { isOpen, liveTasks, projectTree, todayTasks, type ProjectNode } from '../lib/views.js';
+import { openProjectCount, projectTree, todayTasks, type ProjectNode } from '../lib/views.js';
 import {
   ArchiveIcon,
   CheckIcon,
@@ -49,8 +49,7 @@ export function Sidebar({
   const today = todayIn(useTimeZone());
   const [addingProject, setAddingProject] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(true);
-  const open = liveTasks(state).filter(isOpen);
-  const count = (projectId: string) => open.filter((t) => t.projectId === projectId).length;
+  const count = (projectId: string) => openProjectCount(state, projectId);
   const tally = todayTasks(state, today);
   const inboxId = state.user?.inboxProjectId;
   const all = projectTree(state);

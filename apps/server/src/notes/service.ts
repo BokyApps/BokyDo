@@ -73,7 +73,16 @@ export const NOTE_UPLOADING_TTL_MS = 3600 * 1000;
 
 const uuid = (value: string) => z.uuid().safeParse(value).success;
 
-type NoteRow = typeof notes.$inferSelect;
+const { searchText: _searchText, search: _search, ...NOTE_COLUMNS } = getTableColumns(notes);
+void _searchText;
+void _search;
+
+type NoteRow = Omit<typeof notes.$inferSelect, 'searchText' | 'search'>;
+
+const NOTE_LIST_COLUMNS = {
+  ...NOTE_COLUMNS,
+  body: sql<string>`case when position('{{' in left(${notes.body}, 16384)) = 0 then left(${notes.body}, 16384) else ${notes.body} end`,
+};
 
 /** A body named more distinct notes/tasks than the table will hold. */
 class TooManyLinksError extends Error {}
@@ -227,7 +236,7 @@ export async function listNotes(
   }
 
   const rows = await db
-    .select()
+    .select(NOTE_LIST_COLUMNS)
     .from(notes)
     .where(and(...conditions))
     .orderBy(desc(notes.pinned), desc(notes.updatedAt), desc(notes.id))
@@ -264,7 +273,7 @@ export async function getNote(
 ): Promise<Note | null> {
   if (!uuid(noteId)) return null;
   const [row] = await db
-    .select()
+    .select(NOTE_COLUMNS)
     .from(notes)
     .where(and(eq(notes.id, noteId), eq(notes.ownerUserId, userId)));
   if (!row) return null;
@@ -361,7 +370,7 @@ export async function createNote(
           searchText: toSearchText(title, tags, body),
         })
         .onConflictDoNothing()
-        .returning();
+        .returning(NOTE_COLUMNS);
       if (!row) return false;
       if (!(await rebuildRefs(tx, row, userId))) throw new TooManyLinksError();
       return true;
@@ -377,7 +386,7 @@ export async function createNote(
   // A retry with the same client ID and the same content is the same create; anything else is a
   // conflict (a stable ID belongs to whoever created it first). Another owner's ID is a
   // conflict too, never a 404 or a hint that the ID is free.
-  const [existing] = await db.select().from(notes).where(eq(notes.id, id));
+  const [existing] = await db.select(NOTE_COLUMNS).from(notes).where(eq(notes.id, id));
   if (!existing) return { ok: false, error: 'not_found' };
   if (existing.ownerUserId !== userId) return { ok: false, error: 'id_conflict' };
   const same =
@@ -414,7 +423,7 @@ export async function updateNote(
       // The body save locks the note row here, in the same transaction that flips file
       // `referenced`/`unreferenced_at`, so a purge can never interleave with a claim.
       const [current] = await tx
-        .select()
+        .select(NOTE_COLUMNS)
         .from(notes)
         .where(and(eq(notes.id, noteId), eq(notes.ownerUserId, userId)))
         .for('update');
@@ -458,7 +467,7 @@ export async function updateNote(
           updatedAt: nextRevision,
         })
         .where(and(eq(notes.id, current.id), eq(notes.ownerUserId, userId)))
-        .returning();
+        .returning(NOTE_COLUMNS);
       if (!row) return null;
       // Links and file claims are derived from the body, so only a body change rebuilds them.
       if (patch.data.body !== undefined && !(await rebuildRefs(tx, row, userId)))
@@ -601,7 +610,7 @@ export async function notesForTask(
   if (!task) return { ok: false, error: 'not_found' };
   const rows = await db
     .select({
-      ...getTableColumns(notes),
+      ...NOTE_LIST_COLUMNS,
       sources: sql<string[]>`array_agg(distinct ${noteTaskLinks.source})`,
     })
     .from(notes)

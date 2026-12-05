@@ -1,6 +1,6 @@
+import type { Readable } from 'node:stream';
 import { parentPort, workerData } from 'node:worker_threads';
 import { parseNoteBody, documentFileIds, type NoteDocument } from './ast.js';
-import { buildDocx } from './docx.js';
 import { prepareImage } from './image-info.js';
 import type { LoadedImage } from './images.js';
 import {
@@ -13,7 +13,6 @@ import {
   type ExportLimits,
 } from './limits.js';
 import { renderNoteMarkdown } from './markdown.js';
-import { buildPdf } from './pdf.js';
 
 /**
  * The export worker (ADR 0025 implementation note, `docs/note-export.md`). Everything an
@@ -237,24 +236,28 @@ async function render(message: WorkerRenderMessage): Promise<void> {
   }
   const images = imagesFrom(message);
   const maxOutputBytes = limits.maxOutputBytes;
-  const source =
-    message.format === 'docx'
-      ? buildDocx(
-          message.title,
-          document.blocks,
-          { images, fileNames },
-          { ...(deadline ? { deadline } : {}), maxOutputBytes },
-        )
-      : buildPdf(
-          message.title,
-          document.blocks,
-          { images, fileNames },
-          {
-            ...(deadline ? { deadline } : {}),
-            maxLinkAnnotations: limits.maxLinkAnnotations,
-            maxOutputBytes,
-          },
-        );
+  let source: Readable;
+  if (message.format === 'docx') {
+    const { buildDocx } = await import('./docx.js');
+    source = buildDocx(
+      message.title,
+      document.blocks,
+      { images, fileNames },
+      { ...(deadline ? { deadline } : {}), maxOutputBytes },
+    );
+  } else {
+    const { buildPdf } = await import('./pdf.js');
+    source = buildPdf(
+      message.title,
+      document.blocks,
+      { images, fileNames },
+      {
+        ...(deadline ? { deadline } : {}),
+        maxLinkAnnotations: limits.maxLinkAnnotations,
+        maxOutputBytes,
+      },
+    );
+  }
   await renderChunks(source, maxOutputBytes);
 }
 

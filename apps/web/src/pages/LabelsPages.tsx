@@ -23,6 +23,7 @@ import { useFilter } from '../lib/filters.js';
 import {
   allLabelNames,
   labelTasks,
+  openLabelCount,
   projectOrderIndex,
   projectTree,
   sortTasks,
@@ -156,7 +157,7 @@ export function FiltersLabelsPage() {
   const labels = [...state.labels.values()].sort((a, b) => (a.itemOrder < b.itemOrder ? -1 : 1));
   const own = new Set(labels.map((l) => l.name.toLowerCase()));
   const shared = allLabelNames(state).filter((n) => !own.has(n.toLowerCase()));
-  const count = (name: string) => labelTasks(state, name).length;
+  const count = (name: string) => openLabelCount(state, name);
   const filters = [...state.filters.values()].sort((a, b) => (a.itemOrder < b.itemOrder ? -1 : 1));
 
   return (

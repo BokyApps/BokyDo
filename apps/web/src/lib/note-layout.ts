@@ -25,10 +25,17 @@ function storage(): Storage | null {
   }
 }
 
+let cachedSizesRaw: string | null = null;
+let cachedSizes: Record<string, CardSize> = {};
+
 function readSizes(): Record<string, CardSize> {
   try {
-    const raw: unknown = JSON.parse(storage()?.getItem(SIZES_KEY) ?? '{}');
-    return raw && typeof raw === 'object' ? (raw as Record<string, CardSize>) : {};
+    const text = storage()?.getItem(SIZES_KEY) ?? '{}';
+    if (text === cachedSizesRaw) return cachedSizes;
+    const raw: unknown = JSON.parse(text);
+    cachedSizes = raw && typeof raw === 'object' ? (raw as Record<string, CardSize>) : {};
+    cachedSizesRaw = text;
+    return cachedSizes;
   } catch {
     return {};
   }

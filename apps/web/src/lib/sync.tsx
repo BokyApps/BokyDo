@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { watchLiveChanges } from './live-sync.js';
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -114,13 +115,15 @@ export function useStore(): SyncStore {
 
 export function useSyncState(): SyncState {
   const store = useStore();
-  return useSyncExternalStore(
-    (cb) => {
+  const subscribe = useCallback(
+    (cb: () => void) => {
       const off = store.subscribe(cb);
       return () => void off();
     },
-    () => store.state,
+    [store],
   );
+  const getSnapshot = useCallback(() => store.state, [store]);
+  return useSyncExternalStore(subscribe, getSnapshot);
 }
 
 /** True only after applying a successful server response, never for an offline snapshot. */
@@ -162,11 +165,13 @@ export function PreferenceEffects() {
   const state = useSyncState();
   const send = useSend();
   const prefs = state.user?.preferences;
+  const appearanceJson = prefs ? JSON.stringify(prefs.appearance) : null;
   useEffect(() => {
-    if (!prefs) return;
-    applyAppearance(prefs.appearance);
-    return watchSystemMode(() => prefs.appearance);
-  }, [prefs]);
+    if (!appearanceJson) return;
+    const appearance = JSON.parse(appearanceJson) as Preferences['appearance'];
+    applyAppearance(appearance);
+    return watchSystemMode(() => appearance);
+  }, [appearanceJson]);
   // The synced language wins over this device's remembered one (W12c, ADR 0023).
   useEffect(() => {
     if (prefs?.language)

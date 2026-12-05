@@ -17,7 +17,7 @@ import { useTaskUI } from '../lib/task-ui.js';
 import { rowControlClasses, rowInsetRem, subtaskToggleLeftRem } from '../lib/task-row-layout.js';
 import { useTranslation } from 'react-i18next';
 import { taskMoves } from '../lib/task-moves.js';
-import { subtaskProgress } from '../lib/views.js';
+import { commentCountOf, subtaskProgress } from '../lib/views.js';
 import {
   CalendarIcon,
   CheckIcon,
@@ -125,7 +125,6 @@ export function TaskItem({
   const due = task.due ? describeDue(task.due, today, prefs) : null;
   const deadline = task.deadline ? describeDate(task.deadline, null, today, prefs) : null;
   const selected = ui.selected.has(task.id);
-  const moves = reorderable ? taskMoves(state, task) : null;
   const readOnly = project ? !['owner', 'admin', 'editor'].includes(project.role) : true;
   const firstLine = task.description.split('\n').find((l) => l.trim()) ?? '';
   const assignee = task.assigneeId ? state.collaborators.get(task.assigneeId) : undefined;
@@ -134,8 +133,7 @@ export function TaskItem({
     hasDragHandle: Boolean(dragHandle && !readOnly),
     hasCollapseToggle: Boolean(onToggleCollapsed),
   });
-  let commentCount = 0;
-  for (const c of state.comments.values()) if (c.taskId === task.id) commentCount++;
+  const commentCount = commentCountOf(state, task.id);
 
   const onClick = (e: MouseEvent) => {
     if (e.metaKey || e.ctrlKey) ui.select(task.id, 'toggle', orderedIds);
@@ -362,79 +360,82 @@ export function TaskItem({
                 </button>
               )}
             >
-              {(close) => (
-                <>
-                  <MenuItem
-                    icon={<CopyIcon />}
-                    onClick={() => {
-                      actions.duplicate(task);
-                      close();
-                    }}
-                  >
-                    {t('task.duplicate')}
-                  </MenuItem>
-                  <MenuItem
-                    icon={<LinkIcon />}
-                    onClick={() => {
-                      actions.copyLink(task);
-                      close();
-                    }}
-                  >
-                    {t('task.copyLink')}
-                  </MenuItem>
-                  {moves && (moves.up || moves.down || moves.indent || moves.outdent) && (
-                    <>
-                      <div className="my-1 border-t border-line" />
-                      {(
-                        [
-                          [t('task.moveUp'), moves.up],
-                          [t('task.moveDown'), moves.down],
-                          [t('task.nest'), moves.indent],
-                          [t('task.outdent'), moves.outdent],
-                        ] as const
-                      ).map(([label, to]) =>
-                        to ? (
-                          <MenuItem
-                            key={label}
-                            onClick={() => {
-                              actions.place(task, to);
-                              close();
-                            }}
-                          >
-                            {label}
-                          </MenuItem>
-                        ) : null,
-                      )}
-                    </>
-                  )}
-                  <div className="my-1 flex gap-1 px-3">
-                    {[1, 2, 3, 4].map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        aria-label={t('task.priority', { priority: p })}
-                        className={`rounded p-1 hover:bg-surface-alt ${PRIORITY_CLASS[p]}`}
-                        onClick={() => {
-                          actions.setPriority([task], p);
-                          close();
-                        }}
-                      >
-                        ⚑
-                      </button>
-                    ))}
-                  </div>
-                  <MenuItem
-                    icon={<TrashIcon />}
-                    danger
-                    onClick={() => {
-                      close();
-                      void actions.remove([task]);
-                    }}
-                  >
-                    {t('task.delete')}
-                  </MenuItem>
-                </>
-              )}
+              {(close) => {
+                const moves = reorderable ? taskMoves(state, task) : null;
+                return (
+                  <>
+                    <MenuItem
+                      icon={<CopyIcon />}
+                      onClick={() => {
+                        actions.duplicate(task);
+                        close();
+                      }}
+                    >
+                      {t('task.duplicate')}
+                    </MenuItem>
+                    <MenuItem
+                      icon={<LinkIcon />}
+                      onClick={() => {
+                        actions.copyLink(task);
+                        close();
+                      }}
+                    >
+                      {t('task.copyLink')}
+                    </MenuItem>
+                    {moves && (moves.up || moves.down || moves.indent || moves.outdent) && (
+                      <>
+                        <div className="my-1 border-t border-line" />
+                        {(
+                          [
+                            [t('task.moveUp'), moves.up],
+                            [t('task.moveDown'), moves.down],
+                            [t('task.nest'), moves.indent],
+                            [t('task.outdent'), moves.outdent],
+                          ] as const
+                        ).map(([label, to]) =>
+                          to ? (
+                            <MenuItem
+                              key={label}
+                              onClick={() => {
+                                actions.place(task, to);
+                                close();
+                              }}
+                            >
+                              {label}
+                            </MenuItem>
+                          ) : null,
+                        )}
+                      </>
+                    )}
+                    <div className="my-1 flex gap-1 px-3">
+                      {[1, 2, 3, 4].map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          aria-label={t('task.priority', { priority: p })}
+                          className={`rounded p-1 hover:bg-surface-alt ${PRIORITY_CLASS[p]}`}
+                          onClick={() => {
+                            actions.setPriority([task], p);
+                            close();
+                          }}
+                        >
+                          ⚑
+                        </button>
+                      ))}
+                    </div>
+                    <MenuItem
+                      icon={<TrashIcon />}
+                      danger
+                      onClick={() => {
+                        close();
+                        void actions.remove([task]);
+                      }}
+                    >
+                      {t('task.delete')}
+                    </MenuItem>
+                  </>
+                );
+              }}
             </Popover>
           </div>
         )}

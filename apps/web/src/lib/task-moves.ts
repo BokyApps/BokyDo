@@ -1,6 +1,6 @@
 import { generateKeyBetween, type Task } from '@bokydo/shared';
 import type { SyncState } from '@bokydo/sync-client';
-import { byOrder, childrenOf } from './views.js';
+import { childrenOf, openSiblingsOf } from './views.js';
 
 /** Where a task goes: the same shape drag-and-drop hands to `actions.place`. */
 export interface Placement {
@@ -42,23 +42,12 @@ function depthOf(state: SyncState, task: Task): number {
 /** Sub-tasks nest at most this deep below a top-level task (the server enforces the same limit). */
 export const MAX_SUBTASK_DEPTH = 4;
 
-const siblingsOf = (state: SyncState, task: Task): Task[] =>
-  [...state.tasks.values()]
-    .filter(
-      (t) =>
-        t.projectId === task.projectId &&
-        t.sectionId === task.sectionId &&
-        t.parentId === task.parentId &&
-        !t.isCompleted,
-    )
-    .sort(byOrder);
-
 /**
  * The moves a menu can offer instead of dragging: one step up or down among siblings, and in or
  * out one level of nesting. Each is the exact placement a drag with the same effect would make.
  */
 export function taskMoves(state: SyncState, task: Task): TaskMoves {
-  const siblings = siblingsOf(state, task);
+  const siblings = openSiblingsOf(state, task);
   const index = siblings.findIndex((t) => t.id === task.id);
   const at = (n: number) => siblings[n];
   const same = (childOrder: string): Placement => ({
@@ -87,7 +76,7 @@ export function taskMoves(state: SyncState, task: Task): TaskMoves {
   let outdent: Placement | null = null;
   const parent = task.parentId ? state.tasks.get(task.parentId) : undefined;
   if (parent) {
-    const uncles = siblingsOf(state, parent);
+    const uncles = openSiblingsOf(state, parent);
     const after = uncles[uncles.findIndex((t) => t.id === parent.id) + 1];
     outdent = {
       projectId: parent.projectId,

@@ -326,7 +326,17 @@ describe.skipIf(!TEST_DATABASE_URL)('project-limited personal access tokens', ()
 
     it('treats everything outside the limit as not found', async () => {
       const section = id();
+      const outReminder = id();
       await alice.sync.ok(cmd('section_add', { id: section, projectId: other, name: 'S' }));
+      await alice.sync.ok(
+        cmd('reminder_add', {
+          id: outReminder,
+          taskId: otherTask,
+          type: 'absolute',
+          date: '2030-01-15',
+          time: '09:00',
+        }),
+      );
       const outside: [CommandType, Record<string, unknown>][] = [
         ['task_add', { id: id(), content: 'x', projectId: other }],
         ['task_add', { id: id(), content: 'x', parentId: otherTask }],
@@ -341,6 +351,7 @@ describe.skipIf(!TEST_DATABASE_URL)('project-limited personal access tokens', ()
         ['comment_add', { id: id(), taskId: otherTask, content: 'x' }],
         ['comment_add', { id: id(), projectId: other, content: 'x' }],
         ['reminder_add', { id: id(), taskId: otherTask, type: 'relative', minutesBefore: 10 }],
+        ['reminder_delete', { id: outReminder }],
         ['project_update', { id: other, name: 'x' }],
         ['project_archive', { id: other }],
       ];

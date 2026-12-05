@@ -151,18 +151,28 @@ export function isKnownTimeZone(id: string): boolean {
   return zoneSet.has(id);
 }
 
-/** Canonical name for whatever the runtime calls a zone (ICU says "Asia/Calcutta" for Kolkata). */
-export function canonicalTimeZone(runtimeId: string): string | null {
-  if (zoneSet.has(runtimeId)) return runtimeId;
+const ZONE_COUNTRY_MAP = new Map<string, string>(ZONES);
+
+let canonicalAliasMap: Map<string, string> | null = null;
+function getCanonicalAliasMap(): Map<string, string> {
+  if (canonicalAliasMap) return canonicalAliasMap;
+  const map = new Map<string, string>();
   for (const id of TIME_ZONE_IDS) {
     try {
-      if (new Intl.DateTimeFormat('en', { timeZone: id }).resolvedOptions().timeZone === runtimeId)
-        return id;
+      const resolved = new Intl.DateTimeFormat('en', { timeZone: id }).resolvedOptions().timeZone;
+      if (!map.has(resolved)) map.set(resolved, id);
     } catch {
       // zone unknown to this runtime's ICU: skip
     }
   }
-  return null;
+  canonicalAliasMap = map;
+  return map;
+}
+
+/** Canonical name for whatever the runtime calls a zone (ICU says "Asia/Calcutta" for Kolkata). */
+export function canonicalTimeZone(runtimeId: string): string | null {
+  if (zoneSet.has(runtimeId)) return runtimeId;
+  return getCanonicalAliasMap().get(runtimeId) ?? null;
 }
 
 /** The device's zone, canonicalised (null if it can't be determined). */
@@ -176,39 +186,157 @@ export function detectTimeZone(): string | null {
 
 const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
 
-export function describeZone(id: string, now = new Date(), locale = 'en'): ZoneOption {
-  const entry = ZONES.find(([z]) => z === id);
-  const countryCode = entry?.[1] ?? '';
-  let country = '';
-  if (countryCode) {
+const ALIASES_FOR = new Map<string, string[]>();
+for (const [alias, zone] of Object.entries(CITY_ALIASES)) {
+  const list = ALIASES_FOR.get(zone);
+  if (list) list.push(alias);
+  else ALIASES_FOR.set(zone, [alias]);
+}
+
+interface SearchZoneMeta {
+  id: string;
+  city: string;
+  countryCode: string;
+  foldedCity: string;
+  foldedId: string;
+  aliases: readonly string[];
+}
+
+const SEARCH_META: SearchZoneMeta[] = ZONES.map(([id, countryCode]) => {
+  const city = id === 'UTC' ? 'UTC' : (id.split('/').at(-1) ?? id).replace(/_/g, ' ');
+  return {
+    id,
+    city,
+    countryCode,
+    foldedCity: fold(city),
+    foldedId: fold(id.replace(/_/g, ' ')),
+    aliases: ALIASES_FOR.get(id) ?? [],
+  };
+});
+
+const displayNamesCache = new Map<string, Intl.DisplayNames | null>();
+const countryCache = new Map<string, Map<string, { name: string; folded: string }>>();
+
+function getCountryInfo(countryCode: string, locale: string): { name: string; folded: string } {
+  if (!countryCode) return { name: '', folded: '' };
+  let byCode = countryCache.get(locale);
+  if (!byCode) {
+    if (countryCache.size >= 32) countryCache.clear();
+    byCode = new Map();
+    countryCache.set(locale, byCode);
+  }
+  const hit = byCode.get(countryCode);
+  if (hit) return hit;
+
+  let dn = displayNamesCache.get(locale);
+  if (dn === undefined) {
+    if (displayNamesCache.size >= 32) displayNamesCache.clear();
     try {
-      country = new Intl.DisplayNames([locale], { type: 'region' }).of(countryCode) ?? countryCode;
+      dn = new Intl.DisplayNames([locale], { type: 'region' });
     } catch {
-      country = countryCode;
+      dn = null;
+    }
+    displayNamesCache.set(locale, dn);
+  }
+
+  let name = countryCode;
+  if (dn) {
+    try {
+      name = dn.of(countryCode) ?? countryCode;
+    } catch {
+      name = countryCode;
     }
   }
-  const city = id === 'UTC' ? 'UTC' : (id.split('/').at(-1) ?? id).replace(/_/g, ' ');
-  let offsetLabel = 'UTC+00:00';
-  let offsetMinutes = 0;
-  let localTime = '';
+  const entry = { name, folded: fold(name) };
+  byCode.set(countryCode, entry);
+  return entry;
+}
+
+const zoneDtfCache = new Map<string, Intl.DateTimeFormat | null>();
+function getZoneDtf(id: string): Intl.DateTimeFormat | null {
+  let dtf = zoneDtfCache.get(id);
+  if (dtf !== undefined) return dtf;
+  if (zoneDtfCache.size >= 512) zoneDtfCache.clear();
   try {
-    const parts = new Intl.DateTimeFormat('en-GB', {
+    dtf = new Intl.DateTimeFormat('en-GB', {
       timeZone: id,
       timeZoneName: 'longOffset',
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23',
-    }).formatToParts(now);
-    const tz = parts.find((p) => p.type === 'timeZoneName')?.value ?? 'GMT';
-    const m = /GMT([+-−])(\d{2}):(\d{2})/.exec(tz);
-    if (m) {
-      offsetMinutes = (m[1] === '+' ? 1 : -1) * (Number(m[2]) * 60 + Number(m[3]));
-      offsetLabel = `UTC${m[1] === '+' ? '+' : '−'}${m[2]}:${m[3]}`;
-    }
-    localTime = `${parts.find((p) => p.type === 'hour')?.value}:${parts.find((p) => p.type === 'minute')?.value}`;
+    });
   } catch {
-    // keep defaults
+    dtf = null;
   }
+  zoneDtfCache.set(id, dtf);
+  return dtf;
+}
+
+interface OffsetSnapshot {
+  offsetLabel: string;
+  offsetMinutes: number;
+  localTime: string;
+}
+
+const OFFSET_RE = /GMT([+\-−])(\d{2}):(\d{2})/;
+const minuteSnapshotCache = new Map<number, Map<string, OffsetSnapshot>>();
+
+function getZoneSnapshot(id: string, now: Date): OffsetSnapshot {
+  const ms = now.getTime();
+  const bucket = Number.isFinite(ms) ? Math.floor(ms / 60_000) : NaN;
+  let bucketMap: Map<string, OffsetSnapshot> | undefined;
+  if (Number.isFinite(bucket)) {
+    bucketMap = minuteSnapshotCache.get(bucket);
+    const cached = bucketMap?.get(id);
+    if (cached) return cached;
+  }
+
+  let offsetLabel = 'UTC+00:00';
+  let offsetMinutes = 0;
+  let localTime = '';
+  const dtf = getZoneDtf(id);
+  if (dtf) {
+    try {
+      const parts = dtf.formatToParts(now);
+      let tz = 'GMT';
+      let hour = '';
+      let minute = '';
+      for (const p of parts) {
+        if (p.type === 'timeZoneName') tz = p.value;
+        else if (p.type === 'hour') hour = p.value;
+        else if (p.type === 'minute') minute = p.value;
+      }
+      const m = OFFSET_RE.exec(tz);
+      if (m) {
+        offsetMinutes = (m[1] === '+' ? 1 : -1) * (Number(m[2]) * 60 + Number(m[3]));
+        offsetLabel = `UTC${m[1] === '+' ? '+' : '−'}${m[2]}:${m[3]}`;
+      }
+      localTime = `${hour}:${minute}`;
+    } catch {
+      // keep defaults
+    }
+  }
+
+  const snap: OffsetSnapshot = { offsetLabel, offsetMinutes, localTime };
+  if (Number.isFinite(bucket)) {
+    if (!bucketMap) {
+      if (minuteSnapshotCache.size >= 4) {
+        const oldest = minuteSnapshotCache.keys().next().value;
+        if (oldest !== undefined) minuteSnapshotCache.delete(oldest);
+      }
+      bucketMap = new Map();
+      minuteSnapshotCache.set(bucket, bucketMap);
+    }
+    bucketMap.set(id, snap);
+  }
+  return snap;
+}
+
+export function describeZone(id: string, now = new Date(), locale = 'en'): ZoneOption {
+  const countryCode = ZONE_COUNTRY_MAP.get(id) ?? '';
+  const country = getCountryInfo(countryCode, locale).name;
+  const city = id === 'UTC' ? 'UTC' : (id.split('/').at(-1) ?? id).replace(/_/g, ' ');
+  const { offsetMinutes, offsetLabel, localTime } = getZoneSnapshot(id, now);
   return { id, city, country, countryCode, offsetMinutes, offsetLabel, localTime };
 }
 
@@ -230,59 +358,58 @@ export function searchTimeZones(
   opts: { now?: Date; locale?: string; limit?: number } = {},
 ): ZoneOption[] {
   const now = opts.now ?? new Date();
+  const locale = opts.locale ?? 'en';
   const limit = opts.limit ?? 50;
-  const all = ZONES.map(([id]) => describeZone(id, now, opts.locale));
   const q = fold(query);
-  if (!q) return all.sort(byOffsetThenName).slice(0, limit);
+  if (!q) {
+    return ZONES.map(([id]) => describeZone(id, now, locale))
+      .sort(byOffsetThenName)
+      .slice(0, limit);
+  }
 
   const offset = parseOffsetQuery(q);
-  if (offset !== null)
-    return all
+  if (offset !== null) {
+    return ZONES.map(([id]) => describeZone(id, now, locale))
       .filter((z) => z.offsetMinutes === offset)
       .sort(byName)
       .slice(0, limit);
-  if (q === 'utc' || q === 'gmt')
-    return all
+  }
+  if (q === 'utc' || q === 'gmt') {
+    return ZONES.map(([id]) => describeZone(id, now, locale))
       .filter((z) => z.offsetMinutes === 0)
-      .sort((a, b) => (a.id === 'UTC' ? -1 : b.id === 'UTC' ? 1 : byName(a, b)));
+      .sort((a, b) => (a.id === 'UTC' ? -1 : b.id === 'UTC' ? 1 : byName(a, b)))
+      .slice(0, limit);
+  }
 
   const abbr = ABBREVIATIONS[query.trim().toUpperCase()];
-  const aliasesFor = new Map<string, string[]>();
-  for (const [alias, zone] of Object.entries(CITY_ALIASES))
-    aliasesFor.set(zone, [...(aliasesFor.get(zone) ?? []), alias]);
-
   // IANA names use underscores for spaces ("Phnom_Penh").
   const words = q.replace(/_/g, ' ').split(/\s+/);
-  const scored: { z: ZoneOption; score: number }[] = [];
-  for (const z of all) {
-    const fields = {
-      city: fold(z.city),
-      country: fold(z.country),
-      id: fold(z.id.replace(/_/g, ' ')),
-      aliases: aliasesFor.get(z.id) ?? [],
-    };
+  const scored: { meta: SearchZoneMeta; score: number }[] = [];
+  for (const meta of SEARCH_META) {
+    const foldedCountry = getCountryInfo(meta.countryCode, locale).folded;
     let score = 0;
-    if (abbr?.includes(z.id)) score += 200;
+    const isAbbr = abbr !== undefined && abbr.includes(meta.id);
+    if (isAbbr) score += 200;
     let allWords = true;
     for (const w of words) {
       let best = 0;
-      if (fields.city === w) best = Math.max(best, 120);
-      if (fields.city.startsWith(w)) best = Math.max(best, 100);
-      if (fields.aliases.some((a) => a.startsWith(w))) best = Math.max(best, 95);
-      if (fields.country.startsWith(w)) best = Math.max(best, 80);
-      if (fields.city.includes(w)) best = Math.max(best, 60);
-      if (fields.aliases.some((a) => a.includes(w))) best = Math.max(best, 55);
-      if (fields.country.includes(w)) best = Math.max(best, 50);
-      if (fields.id.includes(w)) best = Math.max(best, 40);
+      if (meta.foldedCity === w) best = Math.max(best, 120);
+      if (meta.foldedCity.startsWith(w)) best = Math.max(best, 100);
+      if (meta.aliases.some((a) => a.startsWith(w))) best = Math.max(best, 95);
+      if (foldedCountry.startsWith(w)) best = Math.max(best, 80);
+      if (meta.foldedCity.includes(w)) best = Math.max(best, 60);
+      if (meta.aliases.some((a) => a.includes(w))) best = Math.max(best, 55);
+      if (foldedCountry.includes(w)) best = Math.max(best, 50);
+      if (meta.foldedId.includes(w)) best = Math.max(best, 40);
       if (best === 0) allWords = false;
       score += best;
     }
-    if (allWords || (abbr?.includes(z.id) && words.length === 1)) scored.push({ z, score });
+    if (allWords || (isAbbr && words.length === 1)) scored.push({ meta, score });
   }
   return scored
-    .sort((a, b) => b.score - a.score || byName(a.z, b.z))
+    .sort((a, b) => b.score - a.score || a.meta.city.localeCompare(b.meta.city))
     .slice(0, limit)
-    .map((s) => s.z);
+    .map((s) => describeZone(s.meta.id, now, locale));
 }
 
 const byName = (a: ZoneOption, b: ZoneOption) => a.city.localeCompare(b.city);

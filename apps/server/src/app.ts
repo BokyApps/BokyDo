@@ -52,7 +52,7 @@ import { registerNoteRoutes, type NoteUploadQuota } from './notes/routes.js';
 import { registerNoteExportRoutes } from './note-export/routes.js';
 import { registerImportRoutes } from './import/routes.js';
 import { TodoistImporter } from './import/todoist-import.js';
-import { fireDueReminders } from './reminders/reminders.js';
+import { runDueReminders } from './reminders/reminders.js';
 import { registerWebhookRoutes } from './webhooks/routes.js';
 import { Webhooks } from './webhooks/webhooks.js';
 import { VERSION } from './version.js';
@@ -178,7 +178,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       run: async (now) => {
         // Batches of 200 until caught up (after downtime there may be many).
         for (let i = 0; i < 50; i++) {
-          const handled = await sync.write((tx, changes) => fireDueReminders(tx, changes, now));
+          const handled = await runDueReminders(db, sync, now);
           if (handled < 200) break;
         }
       },

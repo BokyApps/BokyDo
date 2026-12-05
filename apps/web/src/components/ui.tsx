@@ -358,6 +358,10 @@ export function Popover({
 }) {
   const [uncontrolled, setUncontrolled] = useState(false);
   const open = controlled ?? uncontrolled;
+  const onOpenChangeRef = useRef(onOpenChange);
+  useLayoutEffect(() => {
+    onOpenChangeRef.current = onOpenChange;
+  });
   const setOpen = (v: boolean) => (onOpenChange ? onOpenChange(v) : setUncontrolled(v));
   const ref = useRef<HTMLDivElement>(null);
   const triggerId = useId();
@@ -368,13 +372,16 @@ export function Popover({
   };
   useEffect(() => {
     if (!open) return;
+    const hide = () =>
+      onOpenChangeRef.current ? onOpenChangeRef.current(false) : setUncontrolled(false);
     const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+      if (!ref.current?.contains(e.target as Node)) hide();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        closeAndRestoreFocus();
+        hide();
+        queueMicrotask(() => document.getElementById(triggerId)?.focus());
       }
     };
     document.addEventListener('mousedown', onDown);
@@ -383,7 +390,7 @@ export function Popover({
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey, true);
     };
-  });
+  }, [open, triggerId]);
   const close = closeAndRestoreFocus;
   // Keep the panel on screen: open towards whichever side has room (CSSOM, so CSP-safe).
   const panel = useRef<HTMLDivElement>(null);

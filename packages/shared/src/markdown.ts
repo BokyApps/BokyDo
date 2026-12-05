@@ -52,6 +52,7 @@ export function parseInline(src: string, depth = 0): Inline[] {
   };
   // Once a delimiter has no closing match after some position, it never will: remember that.
   const noClose = new Set<string>();
+  let cachedLink: { close: number; end: number; href: string | null } | null = null;
   let i = 0;
   while (i < src.length) {
     const ch = src[i]!;
@@ -98,22 +99,38 @@ export function parseInline(src: string, depth = 0): Inline[] {
       if (matched) continue;
     }
 
-    if (ch === '[' && !noClose.has('](')) {
-      const close = src.indexOf('](', i + 1);
-      if (close === -1) noClose.add('](');
-      else {
-        const end = src.indexOf(')', close + 2);
-        const href = end === -1 ? null : safeHref(src.slice(close + 2, end));
-        if (href && depth < MAX_DEPTH) {
-          flush();
-          out.push({ t: 'link', href, c: parseInline(src.slice(i + 1, close), depth + 1) });
-          i = end + 1;
-          continue;
+    if (ch === '[' && depth < MAX_DEPTH && !noClose.has('](')) {
+      if (!cachedLink || i >= cachedLink.close) {
+        const close = src.indexOf('](', i + 1);
+        if (close === -1) {
+          noClose.add('](');
+          cachedLink = null;
+        } else {
+          const end = src.indexOf(')', close + 2);
+          if (end === -1) {
+            noClose.add('](');
+            cachedLink = null;
+          } else {
+            cachedLink = { close, end, href: safeHref(src.slice(close + 2, end)) };
+          }
         }
+      }
+      if (cachedLink?.href) {
+        const { close, end, href } = cachedLink;
+        cachedLink = null;
+        flush();
+        out.push({ t: 'link', href, c: parseInline(src.slice(i + 1, close), depth + 1) });
+        i = end + 1;
+        continue;
       }
     }
 
-    if ((ch === 'h' || ch === 'H') && !isWord(src[i - 1])) {
+    if (
+      (ch === 'h' || ch === 'H') &&
+      (src[i + 1] === 't' || src[i + 1] === 'T') &&
+      (src[i + 4] === ':' || src[i + 5] === ':') &&
+      !isWord(src[i - 1])
+    ) {
       const m = /^https?:\/\/[^\s<>"'`]+/i.exec(src.slice(i, i + 2048));
       if (m) {
         let url = m[0];

@@ -417,4 +417,48 @@ describe.skipIf(!TEST_DATABASE_URL)('webhooks: delivery', () => {
       title: 'After',
     });
   });
+
+  it('counts attempted deliveries rather than unattempted queued rows toward the hourly limit', async () => {
+    const hook = await createWebhook(aliceHttp, { url: URL_OK, events: ['task_added'] });
+    const { posts, fetch } = captureWebhook();
+    t.app.services.webhooks.fetch = fetch;
+
+    const future = new Date(Date.now() + 3_600_000);
+    const dummyPayload: WebhookDeliveryPayload = {
+      id: id(),
+      event: 'task_added',
+      createdAt: new Date().toISOString(),
+      actorId: alice.userId,
+      project: null,
+      taskId: id(),
+      data: {},
+    };
+    await t.db.db.insert(webhookDeliveries).values(
+      Array.from({ length: 500 }, () => ({
+        id: id(),
+        subscriptionId: hook.id,
+        event: 'task_added',
+        sourceActivityId: null,
+        payload: { ...dummyPayload, id: id() },
+        status: 'pending' as const,
+        nextAttemptAt: future,
+        lastAttemptAt: null,
+      })),
+    );
+
+    const projectId = id();
+    await alice.ok(cmd('project_add', { id: projectId, name: 'Queued' }));
+    await alice.ok(cmd('task_add', { id: id(), projectId, content: 'First' }));
+    await runWebhooks();
+    expect(posts).toHaveLength(1);
+
+    // Once 500 rows have actually been attempted recently, a new due event is deferred.
+    await t.db.db
+      .update(webhookDeliveries)
+      .set({ lastAttemptAt: new Date() })
+      .where(eq(webhookDeliveries.subscriptionId, hook.id));
+    await alice.ok(cmd('task_add', { id: id(), projectId, content: 'Deferred' }));
+    await runWebhooks();
+    expect(posts).toHaveLength(1);
+  });
 });

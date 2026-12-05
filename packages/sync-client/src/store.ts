@@ -177,9 +177,15 @@ export class SyncStore {
   }
 
   private recompute(): void {
+    if (this.inflight.length === 0 && this.queue.length === 0) {
+      this.view = this.confirmed;
+      for (const listener of this.listeners) listener(this.view);
+      return;
+    }
     const draft = draftOf(this.confirmed);
     const now = this.opts.now();
-    for (const command of [...this.inflight, ...this.queue]) applyCommand(draft, command, now);
+    for (const command of this.inflight) applyCommand(draft, command, now);
+    for (const command of this.queue) applyCommand(draft, command, now);
     this.view = draft;
     for (const listener of this.listeners) listener(this.view);
   }

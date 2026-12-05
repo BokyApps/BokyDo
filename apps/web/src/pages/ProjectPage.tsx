@@ -137,13 +137,23 @@ export function ProjectView({ projectId }: { projectId: string }) {
                   },
                 ]
               : []),
-            ...sections.map((s) => ({
-              id: s.id,
-              title: <SectionHeading section={s} count={0} canEdit={canEdit} compact />,
-              label: s.name,
-              tasks: groups.get(s.id) ?? [],
-              addDefaults: { projectId, sectionId: s.id },
-            })),
+            ...sections.map((s) => {
+              const sectionTasks = groups.get(s.id) ?? [];
+              return {
+                id: s.id,
+                title: (
+                  <SectionHeading
+                    section={s}
+                    count={sectionTasks.length}
+                    canEdit={canEdit}
+                    compact
+                  />
+                ),
+                label: s.name,
+                tasks: sectionTasks,
+                addDefaults: { projectId, sectionId: s.id },
+              };
+            }),
           ]}
           onDrop={({ task, columnId, before, after }) =>
             actions.place(task, {

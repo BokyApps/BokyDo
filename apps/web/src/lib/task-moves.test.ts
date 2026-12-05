@@ -3,7 +3,14 @@ import type { SyncState } from '@bokydo/sync-client';
 import { describe, expect, it } from 'vitest';
 import { storeWith } from './test-store.js';
 import { MAX_SUBTASK_DEPTH, taskMoves, type Placement } from './task-moves.js';
-import { byOrder } from './views.js';
+import {
+  byOrder,
+  commentCountOf,
+  openLabelCount,
+  openProjectCount,
+  openSiblingsOf,
+  sortTasks,
+} from './views.js';
 
 let n = 0;
 const id = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
@@ -184,5 +191,104 @@ describe('taskMoves', () => {
       { id: sibling, content: 'S', key: 'a1', parent: chain[MAX_SUBTASK_DEPTH - 2] as string },
     ]);
     expect(taskMoves(shallow, shallow.tasks.get(sibling) as Task).indent).not.toBeNull();
+  });
+});
+
+describe('views WeakMap indexes and sortTasks', () => {
+  it('indexes open counts, case-insensitive labels, comments, and siblings cleanly', async () => {
+    const t1 = id();
+    const t2 = id();
+    const tDone = id();
+    const c1 = id();
+    const c2 = id();
+    const c3 = id();
+    const dueEarly = {
+      date: '2026-06-01',
+      time: null,
+      timezone: null,
+      string: '2026-06-01',
+      recurrence: null,
+    };
+    const dueLate = {
+      date: '2026-06-10',
+      time: null,
+      timezone: null,
+      string: '2026-06-10',
+      recurrence: null,
+    };
+    const state = await storeWith([
+      { type: 'project_add', args: { id: PROJECT, name: 'P' } },
+      {
+        type: 'section_add',
+        args: { id: SECTION, projectId: PROJECT, name: 'S', sectionOrder: 'a0' },
+      },
+      {
+        type: 'task_add',
+        args: {
+          id: t1,
+          projectId: PROJECT,
+          sectionId: SECTION,
+          content: 'Beta',
+          childOrder: 'a1',
+          priority: 2,
+          due: dueLate,
+          labels: ['Work', 'work', 'urgent'],
+        },
+      },
+      {
+        type: 'task_add',
+        args: {
+          id: t2,
+          projectId: PROJECT,
+          sectionId: SECTION,
+          content: 'Alpha',
+          childOrder: 'a0',
+          priority: 4,
+          due: dueEarly,
+          labels: ['WORK'],
+        },
+      },
+      {
+        type: 'task_add',
+        args: {
+          id: tDone,
+          projectId: PROJECT,
+          sectionId: SECTION,
+          content: 'Done',
+          childOrder: 'a2',
+          priority: 1,
+          labels: ['urgent'],
+        },
+      },
+      { type: 'task_complete', args: { id: tDone } },
+      { type: 'comment_add', args: { id: c1, taskId: t1, content: 'First' } },
+      { type: 'comment_add', args: { id: c2, taskId: t1, content: 'Second' } },
+      { type: 'comment_add', args: { id: c3, taskId: tDone, content: 'Archived comment' } },
+    ]);
+
+    expect(openProjectCount(state, PROJECT)).toBe(2);
+    expect(openProjectCount(state, 'missing')).toBe(0);
+    // Duplicate casing on t1 ('Work', 'work') counts once; t2 ('WORK') makes 2; completed tDone excluded.
+    expect(openLabelCount(state, 'work')).toBe(2);
+    expect(openLabelCount(state, 'WORK')).toBe(2);
+    expect(openLabelCount(state, 'urgent')).toBe(1);
+    expect(openLabelCount(state, 'nonexistent')).toBe(0);
+
+    expect(commentCountOf(state, t1)).toBe(2);
+    expect(commentCountOf(state, t2)).toBe(0);
+    expect(commentCountOf(state, tDone)).toBe(1);
+
+    const task1 = state.tasks.get(t1) as Task;
+    const task2 = state.tasks.get(t2) as Task;
+    const siblings = openSiblingsOf(state, task1);
+    expect(siblings.map((t) => t.id)).toEqual([t2, t1]);
+    // Subsequent lookups hit the cached index and preserve exact order.
+    expect(openSiblingsOf(state, task2)).toBe(siblings);
+
+    const openTasks = [task1, task2];
+    expect(sortTasks(openTasks, 'manual').map((t) => t.id)).toEqual([t2, t1]);
+    expect(sortTasks(openTasks, 'date').map((t) => t.id)).toEqual([t2, t1]);
+    expect(sortTasks(openTasks, 'priority').map((t) => t.id)).toEqual([t1, t2]);
+    expect(sortTasks(openTasks, 'name').map((t) => t.id)).toEqual([t2, t1]);
   });
 });

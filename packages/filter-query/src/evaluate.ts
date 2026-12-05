@@ -1,5 +1,5 @@
-import type { LocalNow } from '@bokydo/nlp';
-import { globMatch, hasWildcard } from './glob.js';
+import { addDays, zonedInstant, type LocalNow } from '@bokydo/nlp';
+import { globMatch, globMatcher, hasWildcard } from './glob.js';
 import type { FilterNode, FilterQuery, Term } from './parse.js';
 
 /**
@@ -60,17 +60,23 @@ export interface Resolution {
 
 export function resolveFilter(queries: readonly FilterQuery[], catalog: Catalog): Resolution {
   const warnings = new Set<string>();
-  const children = new Map<string, string[]>();
-  for (const p of catalog.projects) {
-    if (!p.parentId) continue;
-    const list = children.get(p.parentId) ?? [];
-    list.push(p.id);
-    children.set(p.parentId, list);
-  }
+  let children: Map<string, string[]> | null = null;
+  const getChildren = () => {
+    if (children) return children;
+    children = new Map();
+    for (const p of catalog.projects) {
+      if (!p.parentId) continue;
+      const list = children.get(p.parentId);
+      if (list) list.push(p.id);
+      else children.set(p.parentId, [p.id]);
+    }
+    return children;
+  };
   const withDescendants = (ids: Set<string>) => {
+    const childMap = getChildren();
     const queue = [...ids];
     for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
-      for (const child of children.get(id) ?? []) {
+      for (const child of childMap.get(id) ?? []) {
         if (ids.has(child)) continue;
         ids.add(child);
         queue.push(child);
@@ -81,18 +87,16 @@ export function resolveFilter(queries: readonly FilterQuery[], catalog: Catalog)
 
   const resolveTerm = (term: Term): ResolvedTerm => {
     if (term.t === 'project') {
-      const ids = new Set(
-        catalog.projects.filter((p) => globMatch(term.pattern, p.name)).map((p) => p.id),
-      );
+      const matches = globMatcher(term.pattern);
+      const ids = new Set(catalog.projects.filter((p) => matches(p.name)).map((p) => p.id));
       if (ids.size === 0 && !hasWildcard(term.pattern))
         warnings.add(`No project named “${term.pattern}”`);
       return { t: 'projectIds', ids: term.sub ? withDescendants(ids) : ids };
     }
     if (term.t === 'section') {
       if (term.pattern === '*') return { t: 'anySection' };
-      const ids = new Set(
-        catalog.sections.filter((s) => globMatch(term.pattern, s.name)).map((s) => s.id),
-      );
+      const matches = globMatcher(term.pattern);
+      const ids = new Set(catalog.sections.filter((s) => matches(s.name)).map((s) => s.id));
       if (ids.size === 0 && !hasWildcard(term.pattern))
         warnings.add(`No section named “${term.pattern}”`);
       return { t: 'sectionIds', ids };
@@ -100,8 +104,9 @@ export function resolveFilter(queries: readonly FilterQuery[], catalog: Catalog)
     if (term.t === 'shared')
       return { t: 'projectIds', ids: new Set(catalog.sharedProjectIds ?? []) };
     if (term.t === 'workspace') {
+      const matches = globMatcher(term.pattern);
       const teams = new Set(
-        (catalog.workspaces ?? []).filter((w) => globMatch(term.pattern, w.name)).map((w) => w.id),
+        (catalog.workspaces ?? []).filter((w) => matches(w.name)).map((w) => w.id),
       );
       const personal = globMatch(term.pattern, PERSONAL_WORKSPACE);
       if (teams.size === 0 && !personal && !hasWildcard(term.pattern))
@@ -117,8 +122,9 @@ export function resolveFilter(queries: readonly FilterQuery[], catalog: Catalog)
       };
     }
     if (term.t === 'assignedToName' || term.t === 'assignedByName') {
+      const matches = globMatcher(term.pattern);
       const ids = new Set(
-        (catalog.users ?? []).filter((u) => globMatch(term.pattern, u.username)).map((u) => u.id),
+        (catalog.users ?? []).filter((u) => matches(u.username)).map((u) => u.id),
       );
       if (ids.size === 0 && !hasWildcard(term.pattern))
         warnings.add(`Nobody named “${term.pattern}” shares a project with you`);
@@ -162,9 +168,10 @@ export interface EvalContext {
 }
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
-function localDate(iso: string, timeZone: string): string {
+function getDateFormatter(timeZone: string): Intl.DateTimeFormat {
   let f = formatters.get(timeZone);
   if (!f) {
+    if (formatters.size >= 256) formatters.clear();
     f = new Intl.DateTimeFormat('en-CA', {
       timeZone,
       year: 'numeric',
@@ -173,7 +180,15 @@ function localDate(iso: string, timeZone: string): string {
     });
     formatters.set(timeZone, f);
   }
-  return f.format(new Date(iso));
+  return f;
+}
+
+function localDate(iso: string, timeZone: string): string {
+  return getDateFormatter(timeZone).format(new Date(iso));
+}
+
+function localDateMs(ms: number, timeZone: string): string {
+  return getDateFormatter(timeZone).format(new Date(ms));
 }
 
 const inRange = (d: string | null, from: string | null, to: string | null) =>
@@ -182,86 +197,157 @@ const inRange = (d: string | null, from: string | null, to: string | null) =>
 /** Compile once, run per task. Glob results are cached per label name. */
 export function matcher(node: ResolvedNode, ctx: EvalContext): (task: FilterTask) => boolean {
   const labelCache = new Map<string, Map<string, boolean>>();
-  const labelMatches = (pattern: string, label: string) => {
+  const compileLabel = (pattern: string) => {
     let cache = labelCache.get(pattern);
     if (!cache) labelCache.set(pattern, (cache = new Map()));
-    const key = label.toLowerCase();
-    let hit = cache.get(key);
-    if (hit === undefined) cache.set(key, (hit = globMatch(pattern, label)));
-    return hit;
+    const match = globMatcher(pattern);
+    return (label: string) => {
+      const key = label.toLowerCase();
+      let hit = cache.get(key);
+      if (hit === undefined) cache.set(key, (hit = match(label)));
+      return hit;
+    };
   };
   const today = ctx.now.date;
+  const nowTime = ctx.now.time;
+  const timeZone = ctx.timeZone;
+  const userId = ctx.userId;
 
-  const term = (x: ResolvedTerm, task: FilterTask): boolean => {
+  let lastTask: FilterTask | null = null;
+  let lastCreatedMs = NaN;
+  const createdMsOf = (task: FilterTask): number => {
+    if (task !== lastTask) {
+      lastTask = task;
+      lastCreatedMs = Date.parse(task.createdAt);
+    }
+    return lastCreatedMs;
+  };
+
+  const compileTerm = (x: ResolvedTerm): ((task: FilterTask) => boolean) => {
     switch (x.t) {
       case 'all':
-        return true;
+        return () => true;
       case 'date': {
-        const value =
-          x.field === 'due'
-            ? (task.due?.date ?? null)
-            : x.field === 'deadline'
-              ? task.deadline
-              : localDate(task.createdAt, ctx.timeZone);
-        return inRange(value, x.from, x.to);
+        const { from, to, field } = x;
+        if (field === 'due') return (task) => inRange(task.due?.date ?? null, from, to);
+        if (field === 'deadline') return (task) => inRange(task.deadline, from, to);
+        if (from !== null && to !== null && from > to) return () => false;
+        let useFast: boolean;
+        let startMs = -Infinity;
+        let endMs = Infinity;
+        try {
+          startMs = from !== null ? zonedInstant(from, '00:00', timeZone) : -Infinity;
+          endMs = to !== null ? zonedInstant(addDays(to, 1), '00:00', timeZone) : Infinity;
+          const startOk =
+            from === null ||
+            (Number.isFinite(startMs) &&
+              startMs >= 0 &&
+              localDateMs(startMs, timeZone) === from &&
+              localDateMs(startMs - 1, timeZone) < from &&
+              localDateMs(startMs + 10_800_000, timeZone) >= from);
+          const endOk =
+            to === null ||
+            (Number.isFinite(endMs) &&
+              endMs >= 86_400_000 &&
+              localDateMs(endMs - 1, timeZone) <= to &&
+              localDateMs(endMs, timeZone) > to &&
+              localDateMs(endMs + 10_800_000, timeZone) > to);
+          useFast = startOk && endOk;
+        } catch {
+          useFast = false;
+        }
+        if (useFast) {
+          return (task) => {
+            const ms = createdMsOf(task);
+            if (!Number.isFinite(ms) || ms < 0) {
+              return inRange(localDate(task.createdAt, timeZone), from, to);
+            }
+            return ms >= startMs && ms < endMs;
+          };
+        }
+        return (task) => inRange(localDate(task.createdAt, timeZone), from, to);
       }
       case 'overdue':
-        return (
+        return (task) =>
           task.due !== null &&
           (task.due.date < today ||
-            (task.due.date === today && task.due.time !== null && task.due.time < ctx.now.time))
-        );
+            (task.due.date === today && task.due.time !== null && task.due.time < nowTime));
       case 'noDate':
-        return task.due === null;
+        return (task) => task.due === null;
       case 'noTime':
-        return task.due !== null && task.due.time === null;
+        return (task) => task.due !== null && task.due.time === null;
       case 'recurring':
-        return (
-          task.due !== null && task.due.recurrence !== null && task.due.recurrence !== undefined
-        );
+        return (task) =>
+          task.due !== null && task.due.recurrence !== null && task.due.recurrence !== undefined;
       case 'noDeadline':
-        return task.deadline === null;
-      case 'priority':
-        return task.priority === x.p;
-      case 'projectIds':
-        return x.ids.has(task.projectId);
-      case 'sectionIds':
-        return task.sectionId !== null && x.ids.has(task.sectionId);
+        return (task) => task.deadline === null;
+      case 'priority': {
+        const p = x.p;
+        return (task) => task.priority === p;
+      }
+      case 'projectIds': {
+        const ids = x.ids;
+        return (task) => ids.has(task.projectId);
+      }
+      case 'sectionIds': {
+        const ids = x.ids;
+        return (task) => task.sectionId !== null && ids.has(task.sectionId);
+      }
       case 'anySection':
-        return task.sectionId !== null;
-      case 'label':
-        return task.labels.some((l) => labelMatches(x.pattern, l));
+        return (task) => task.sectionId !== null;
+      case 'label': {
+        const matchLabel = compileLabel(x.pattern);
+        return (task) => {
+          for (const label of task.labels) if (matchLabel(label)) return true;
+          return false;
+        };
+      }
       case 'noLabels':
-        return task.labels.length === 0;
+        return (task) => task.labels.length === 0;
       case 'assignedTo':
-        if (x.who === 'nobody') return task.assigneeId === null;
-        if (x.who === 'anyone') return task.assigneeId !== null;
-        if (x.who === 'me') return task.assigneeId === ctx.userId;
-        return task.assigneeId !== null && task.assigneeId !== ctx.userId;
+        if (x.who === 'nobody') return (task) => task.assigneeId === null;
+        if (x.who === 'anyone') return (task) => task.assigneeId !== null;
+        if (x.who === 'me') return (task) => task.assigneeId === userId;
+        return (task) => task.assigneeId !== null && task.assigneeId !== userId;
       case 'assignedBy':
-        if (x.who === 'me') return task.assignedById === ctx.userId;
-        return task.assignedById !== null && task.assignedById !== ctx.userId;
-      case 'assigneeIds':
-        return task.assigneeId !== null && x.ids.has(task.assigneeId);
-      case 'assignerIds':
-        return task.assignedById !== null && x.ids.has(task.assignedById);
-      case 'search':
-        return task.content.toLowerCase().includes(x.text.toLowerCase());
+        if (x.who === 'me') return (task) => task.assignedById === userId;
+        return (task) => task.assignedById !== null && task.assignedById !== userId;
+      case 'assigneeIds': {
+        const ids = x.ids;
+        return (task) => task.assigneeId !== null && ids.has(task.assigneeId);
+      }
+      case 'assignerIds': {
+        const ids = x.ids;
+        return (task) => task.assignedById !== null && ids.has(task.assignedById);
+      }
+      case 'search': {
+        const needle = x.text.toLowerCase();
+        return (task) => task.content.toLowerCase().includes(needle);
+      }
       case 'subtask':
-        return task.parentId !== null;
+        return (task) => task.parentId !== null;
     }
   };
-  const run = (n: ResolvedNode, task: FilterTask): boolean => {
+
+  const compile = (n: ResolvedNode): ((task: FilterTask) => boolean) => {
     switch (n.op) {
       case 'term':
-        return term(n.term, task);
-      case 'not':
-        return !run(n.child, task);
-      case 'and':
-        return run(n.left, task) && run(n.right, task);
-      case 'or':
-        return run(n.left, task) || run(n.right, task);
+        return compileTerm(n.term);
+      case 'not': {
+        const child = compile(n.child);
+        return (task) => !child(task);
+      }
+      case 'and': {
+        const left = compile(n.left);
+        const right = compile(n.right);
+        return (task) => left(task) && right(task);
+      }
+      case 'or': {
+        const left = compile(n.left);
+        const right = compile(n.right);
+        return (task) => left(task) || right(task);
+      }
     }
   };
-  return (task) => run(node, task);
+  return compile(node);
 }

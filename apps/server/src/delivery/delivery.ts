@@ -101,6 +101,7 @@ function formatClock(hhmm: string, format: '24h' | '12h'): string {
  */
 export class Delivery {
   private readonly emailLog = new Map<string, number[]>();
+  private lastDigestCheckMs = -Infinity;
 
   constructor(private readonly deps: DeliveryDeps) {}
 
@@ -315,6 +316,9 @@ export class Delivery {
   /** Daily digest emails for users whose local digest time has come; returns how many sent. */
   async digests(now: Date): Promise<number> {
     if (!this.canEmail) return 0;
+    const nowMs = now.getTime();
+    if (Math.abs(nowMs - this.lastDigestCheckMs) < 60_000) return 0;
+    this.lastDigestCheckMs = nowMs;
     const { db } = this.deps;
     const candidates = await db
       .select({

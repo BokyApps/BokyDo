@@ -51,13 +51,20 @@ export function generateKeyBetween(a: string | null, b: string | null): string {
 
 /** `n` evenly usable keys between a and b (e.g. for inserting a pasted list of tasks). */
 export function generateNKeysBetween(a: string | null, b: string | null, n: number): string[] {
-  const keys: string[] = [];
-  let prev = a;
-  for (let i = 0; i < n; i++) {
-    prev = generateKeyBetween(prev, b);
-    keys.push(prev);
+  if (n <= 0) return [];
+  if (n === 1) return [generateKeyBetween(a, b)];
+  if (b === null) {
+    const keys: string[] = [];
+    let prev = a;
+    for (let i = 0; i < n; i++) {
+      prev = generateKeyBetween(prev, null);
+      keys.push(prev);
+    }
+    return keys;
   }
-  return keys;
+  const mid = Math.floor(n / 2);
+  const c = generateKeyBetween(a, b);
+  return [...generateNKeysBetween(a, c, mid), c, ...generateNKeysBetween(c, b, n - mid - 1)];
 }
 
 export function isValidOrderKey(key: string): boolean {

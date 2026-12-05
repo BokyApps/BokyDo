@@ -64,4 +64,14 @@ describe('time-zone search', () => {
       expect(isKnownTimeZone(z), z).toBe(true);
     }
   });
+
+  it('handles multi-word, empty, and unknown zone queries consistently across calls', () => {
+    const now = new Date('2026-07-15T12:00:00Z');
+    const first = searchTimeZones('london', { now });
+    const second = searchTimeZones('london', { now });
+    expect(second).toEqual(first);
+    expect(searchTimeZones('new york', { now })[0]?.id).toBe('America/New_York');
+    expect(searchTimeZones('', { now, limit: 10 })).toHaveLength(10);
+    expect(describeZone('Not/AZone', now).offsetLabel).toBe('UTC+00:00');
+  });
 });

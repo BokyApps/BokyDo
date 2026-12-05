@@ -117,14 +117,25 @@ function lex(input: string): LexToken[] {
     let text = '';
     let end = i;
     while (i < input.length && !OPERATORS.has(input[i] ?? '')) {
+      let added: string;
       if (input[i] === '\\' && i + 1 < input.length) {
-        text += input[i + 1];
+        added = input.charAt(i + 1);
+        text += added;
         i += 2;
       } else {
-        text += input[i];
+        added = input.charAt(i);
+        text += added;
         i++;
       }
-      if (text.trimEnd().length === text.length) end = i;
+      if (
+        added !== ' ' &&
+        added !== '\t' &&
+        added !== '\n' &&
+        added !== '\r' &&
+        (added.charCodeAt(0) < 128 || !/\s/.test(added))
+      ) {
+        end = i;
+      }
     }
     out.push({ type: 'term', text: text.trim(), start, end });
     expectOperand = false;

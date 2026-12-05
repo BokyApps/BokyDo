@@ -74,7 +74,12 @@ export class ApiTokenStore {
    * Resolve a bearer token for `audience`. Refresh tokens, revoked or expired tokens, tokens of
    * revoked grants, disabled users and the wrong audience all give null.
    */
-  async authenticate(raw: string, audience: TokenAudience): Promise<TokenPrincipal | null> {
+  async authenticate(
+    raw: string,
+    audience: TokenAudience,
+    opts: { touch?: boolean } = {},
+  ): Promise<TokenPrincipal | null> {
+    const touch = opts.touch ?? true;
     const kind: TokenKind | null = raw.startsWith(TOKEN_PREFIX.pat)
       ? 'pat'
       : raw.startsWith(TOKEN_PREFIX.access)
@@ -98,9 +103,9 @@ export class ApiTokenStore {
         username: users.username,
         isAdmin: users.isAdmin,
         mustChangePassword: users.mustChangePassword,
-        disabledAt: users.disabledAt,
         totpEnabledAt: users.totpEnabledAt,
         hasPasskey: sql<boolean>`exists(select 1 from webauthn_credentials wc where wc.user_id = "users"."id")`,
+        disabledAt: users.disabledAt,
       })
       .from(apiTokens)
       .innerJoin(users, eq(users.id, apiTokens.userId))
@@ -112,7 +117,7 @@ export class ApiTokenStore {
     if (row.expiresAt && row.expiresAt.getTime() <= now) return null;
     if (row.grantId && !row.clientId) return null; // grant vanished
     if (row.audience !== null && row.audience !== audience) return null;
-    if (!row.lastUsedAt || now - row.lastUsedAt.getTime() > TOUCH_INTERVAL_MS) {
+    if (touch && (!row.lastUsedAt || now - row.lastUsedAt.getTime() > TOUCH_INTERVAL_MS)) {
       await this.db
         .update(apiTokens)
         .set({ lastUsedAt: new Date(now) })
