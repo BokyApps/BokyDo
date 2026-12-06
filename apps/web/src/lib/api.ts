@@ -86,11 +86,6 @@ export function uploadFile<T>(path: string, file: File): Promise<T> {
   });
 }
 
-/** POST one audio chunk (raw `audio/*` body, not JSON) and parse the JSON answer. */
-export function postRaw<T>(path: string, body: Blob, contentType: string): Promise<T> {
-  return sendRaw<T>(path, body, { 'content-type': contentType });
-}
-
 export function clearCsrfToken(): void {
   csrfToken = null;
 }

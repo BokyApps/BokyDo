@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { instanceSettings } from './db/schema.js';
 import { Client, createUser, testApp, type TestApp } from './test/app.js';
 import { TEST_DATABASE_URL } from './test/db.js';
 
@@ -43,13 +44,21 @@ describe.skipIf(!TEST_DATABASE_URL)('external integrations replace built-in AI',
   });
 
   it('cannot reactivate retired features through a previously saved AI setting', async () => {
-    await t.app.services.settings.update(
-      { 'ai.instanceAccess': 'everyone', 'ai.userKeys': true, 'ai.subscriptionSignIn': true },
-      { userId: null, ip: null },
-    );
+    await t.db.db.insert(instanceSettings).values([
+      { key: 'ai.instanceAccess', value: 'everyone' },
+      { key: 'ai.userKeys', value: true },
+      { key: 'ai.subscriptionSignIn', value: true },
+    ]);
+    await t.app.services.settings.reload();
+
+    const patch = await admin.patch('/api/v1/admin/settings', {
+      'ai.instanceAccess': 'everyone',
+    });
+    expect(patch.statusCode).toBe(400);
     expect((await admin.get('/api/v1/ai/catalog')).statusCode).toBe(404);
     expect((await admin.post('/api/v1/admin/ai/credentials', {})).statusCode).toBe(404);
     expect((await admin.post('/api/v1/assist/report', {})).statusCode).toBe(404);
+    expect((await admin.post('/api/v1/ramble/extract', {})).statusCode).toBe(404);
     expect(t.app.services).not.toHaveProperty('ai');
   });
 });

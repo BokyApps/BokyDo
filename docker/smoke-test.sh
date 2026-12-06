@@ -399,12 +399,11 @@ sync_cmds "$C_ON" >/dev/null
 check "and they can be turned back on" shortcuts_on "$(body_of "$(api POST /api/v1/sync '{"cursor":null}')")"
 
 echo "== external AI integrations"
-api PATCH /api/v1/admin/settings '{"ai.instanceAccess":"everyone","ai.userKeys":true}' >/dev/null
-check "built-in AI catalog removed even with saved AI flag" test "$(status_of "$(api GET /api/v1/ai/catalog)")" = 404
+check "retired AI settings are rejected" test "$(status_of "$(api PATCH /api/v1/admin/settings '{"ai.instanceAccess":"everyone","ai.userKeys":true}')")" = 400
+check "built-in AI catalog removed" test "$(status_of "$(api GET /api/v1/ai/catalog)")" = 404
 check "provider credential endpoint removed" test "$(status_of "$(api POST /api/v1/admin/ai/credentials '{}')")" = 404
 check "built-in task assistant removed" test "$(status_of "$(api POST /api/v1/assist/task '{}')")" = 404
 check "built-in Ramble removed" test "$(status_of "$(api POST /api/v1/ramble/extract '{}')")" = 404
-api PATCH /api/v1/admin/settings '{"ai.instanceAccess":"off","ai.userKeys":false}' >/dev/null
 
 echo "== public API auth: OAuth 2.1 and personal access tokens (W10a)"
 check "OAuth metadata names this instance as issuer" \

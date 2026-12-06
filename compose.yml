@@ -1,6 +1,5 @@
 # BokyDo — zero-config stack.  Start with:  docker compose up -d
-# Then read the one-time admin passphrase:  docker compose logs app
-# Nothing here needs editing; all configuration happens in the web UI.
+# Then open the web UI to complete first-run admin setup.
 name: bokydo
 
 x-hardening: &hardening
@@ -54,7 +53,7 @@ services:
       - db-secret:/run/bokydo-db
     ports:
       - '8080:8080'
-    # `internal` reaches the database; `egress` allows outbound calls (SMTP, AI providers).
+    # `internal` reaches the database; `egress` allows outbound calls (SMTP, webhooks, push).
     networks: [internal, egress]
     restart: unless-stopped
 

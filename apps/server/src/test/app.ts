@@ -32,9 +32,6 @@ export async function testApp(
     importNow?: () => Date;
     noteUploadQuota?: NonNullable<Parameters<typeof buildApp>[0]['noteUploadQuota']>;
     configureForTest?: NonNullable<Parameters<typeof buildApp>[0]['configureForTest']>;
-    configurePluginsForTest?: NonNullable<
-      Parameters<typeof buildApp>[0]['configurePluginsForTest']
-    >;
     logger?: Parameters<typeof buildApp>[0]['logger'];
   } = {},
 ): Promise<TestApp> {
@@ -52,9 +49,6 @@ export async function testApp(
     ...(opts.importNow ? { importNow: opts.importNow } : {}),
     ...(opts.noteUploadQuota ? { noteUploadQuota: opts.noteUploadQuota } : {}),
     ...(opts.configureForTest ? { configureForTest: opts.configureForTest } : {}),
-    ...(opts.configurePluginsForTest
-      ? { configurePluginsForTest: opts.configurePluginsForTest }
-      : {}),
     secretsDir: dataDir,
     onRestored: () => undefined,
     ...(opts.logger ? { logger: opts.logger } : {}),

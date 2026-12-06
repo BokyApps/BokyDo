@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 /**
  * IP address parsing and classification for outbound-request safety (SSRF). Pure TypeScript so
  * the same rules validate admin settings in the browser and gate connections on the server.
@@ -175,3 +177,23 @@ export function embeddedIpv4(ip: ParsedIp): ParsedIp | null {
   if (!inCidr(ip, V6_MAPPED) && !inCidr(ip, V6_NAT64)) return null;
   return { version: 4, bytes: ip.bytes.slice(12) };
 }
+
+const HOSTNAME =
+  /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+/**
+ * An entry in the admin's private-network allow-list: a CIDR ("192.168.1.0/24", "fd00::/8"), a
+ * single address, or a hostname whose private addresses may then be reached. Only
+ * private ranges can be opened up this way; loopback, link-local and metadata never can.
+ */
+export const privateAllowlistEntrySchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(253)
+  .refine(
+    (v) =>
+      parseCidr(v) !== null ||
+      (HOSTNAME.test(v) && !/^[\d.]+$/.test(v) && v !== 'localhost' && !v.endsWith('.localhost')),
+    'Must be a CIDR range, IP address or hostname',
+  );
