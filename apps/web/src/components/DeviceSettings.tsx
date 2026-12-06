@@ -17,7 +17,7 @@ export function DeviceSettings() {
       <h2 className="mb-4 font-semibold">This device</h2>
       <Checkbox
         label="Keep a copy on this device for offline use"
-        hint="Lets you read your tasks and keep making changes while offline. Your task data is stored in this browser, so leave it off on a shared computer. Turning it off, or signing out, deletes the copy."
+        hint="Lets you read your tasks, habits and notes and keep making changes while offline. Your data is stored in this browser, so leave it off on a shared computer. Turning it off, or signing out, deletes the copy."
         checked={on}
         disabled={busy}
         onChange={(e) => void toggle(e.target.checked)}

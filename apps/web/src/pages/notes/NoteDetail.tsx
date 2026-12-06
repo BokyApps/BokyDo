@@ -28,29 +28,36 @@ import { DraftLeaveGuard, installDraftGuards } from '../../lib/note-draft-guards
 import { readNoteFullScreen, saveNoteFullScreen } from '../../lib/note-layout.js';
 import {
   censorConflictWarning,
-  deleteNote,
+  diffNotePatch,
   fetchNote,
   isNoteGoneError,
   CENSORING_ENABLED,
   keepMineAllowed,
-  linkNoteTask,
   newestNote,
   noteErrorMessage,
   noteExportAvailability,
   noteFilePath,
   noteFocusSurface,
   noteLoadPhase,
-  noteQuery,
   notesKeys,
-  patchNote,
   prepareNoteSavePatch,
   searchLocalTasks,
-  searchNoteOptions,
   toNoteDraft,
-  unlinkNoteTask,
   uploadNoteFile,
   type NoteDraft,
 } from '../../lib/notes.js';
+import {
+  clearOfflineNoteConflict,
+  deleteNoteOffline,
+  linkNoteTaskOffline,
+  noteQueryOffline,
+  patchNoteOffline,
+  searchNoteOptionsOffline,
+  unlinkNoteTaskOffline,
+  useOfflineNoteConflicts,
+  usePendingNoteIds,
+} from '../../lib/notes-offline.js';
+import { useOnlineStatus } from '../../lib/online.js';
 import { NoteAutosave, type SaveStatus } from '../../lib/notes-autosave.js';
 import {
   CensorFlow,
@@ -89,7 +96,7 @@ type RemoteRefresh = { status: 'ok'; note: Note } | { status: 'gone' } | { statu
 /** Route component: load one note, then render the editor keyed by its id. */
 export function NoteDetail({ noteId }: { noteId: string }) {
   const { t } = useTranslation();
-  const query = useQuery(noteQuery(noteId));
+  const query = useQuery(noteQueryOffline(noteId));
   const navigate = useNavigate();
 
   // A background refetch error must not unmount the editor and lose the draft: only a first load
@@ -133,7 +140,7 @@ export function NoteCardEditor({
   fallback: ReactNode;
   autoFocus?: boolean;
 }) {
-  const query = useQuery(noteQuery(noteId));
+  const query = useQuery(noteQueryOffline(noteId));
   const phase = noteLoadPhase(query);
   if (phase === 'ready' && query.data) {
     return (
@@ -174,9 +181,19 @@ function NoteDetailInner({
   const toast = useToast();
   const confirm = useConfirm();
   const state = useSyncState();
+  const userId = state.user?.id ?? null;
+  const online = useOnlineStatus();
+  const pendingNoteIds = usePendingNoteIds();
+  const pendingSync = pendingNoteIds.has(note.id);
+  const offlineConflicts = useOfflineNoteConflicts();
+  const offlineConflict = offlineConflicts.get(note.id);
   const { askPassword, dialog: passwordDialog } = usePasswordPrompt();
 
   const [draft, setDraft] = useState<NoteDraft>(() => toNoteDraft(note));
+  const draftRef = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
   const [status, setStatus] = useState<SaveStatus>('saved');
   const [gone, setGone] = useState(false);
   /** The latest server version after a 409, while the user chooses which side to keep. */
@@ -296,17 +313,16 @@ function NoteDetailInner({
         {
           delayMs: 800,
           save: async (patch, expectedUpdatedAt) => {
-            // Every PATCH names the revision this draft is based on. A 409 stops the queue and
-            // reaches the conflict listener below; a write-only token could not answer with the
-            // note, but the app always holds notes:read.
-            const saved = await patchNote(note.id, { ...patch, expectedUpdatedAt });
-            // MED: a live refetch may already have put a newer revision in the cache while this
-            // PATCH was in flight. Never replace it with the older answer.
+            const saved = await patchNoteOffline(
+              note.id,
+              { ...patch, expectedUpdatedAt },
+              { userId, allowOfflineQueue: true, currentNote: note },
+            );
+            if (saved.queued) return expectedUpdatedAt;
+            await clearOfflineNoteConflict(note.id, userId);
             client.setQueryData<Note>(notesKeys.detail(note.id), (current) =>
               current ? newestNote(current, saved.note) : saved.note,
             );
-            // MED (2c): the censor marker is only cleared by an acknowledgement that carries the
-            // token; an older save of this tab answering first must not clear it.
             await acknowledgePendingCensor(note.id, saved.note.body);
             void client.invalidateQueries({ queryKey: notesKeys.lists() });
             void client.invalidateQueries({ queryKey: notesKeys.tags() });
@@ -326,6 +342,35 @@ function NoteDetailInner({
         note.updatedAt,
       ),
   );
+  useEffect(() => {
+    autosave.setSave(async (patch, expectedUpdatedAt) => {
+      const saved = await patchNoteOffline(
+        note.id,
+        { ...patch, expectedUpdatedAt },
+        {
+          userId,
+          allowOfflineQueue:
+            !autosave.isFrozen() && !autosave.isKeepMine() && censorPhase.current === 'idle',
+          currentNote: note,
+        },
+      );
+      if (saved.queued) {
+        return expectedUpdatedAt;
+      }
+      await clearOfflineNoteConflict(note.id, userId);
+      // MED: a live refetch may already have put a newer revision in the cache while this
+      // PATCH was in flight. Never replace it with the older answer.
+      client.setQueryData<Note>(notesKeys.detail(note.id), (current) =>
+        current ? newestNote(current, saved.note) : saved.note,
+      );
+      // MED (2c): the censor marker is only cleared by an acknowledgement that carries the
+      // token; an older save of this tab answering first must not clear it.
+      await acknowledgePendingCensor(note.id, saved.note.body);
+      void client.invalidateQueries({ queryKey: notesKeys.lists() });
+      void client.invalidateQueries({ queryKey: notesKeys.tags() });
+      return saved.note.updatedAt;
+    });
+  }, [autosave, client, note, userId]);
   // A 404 stops the queue for good; the draft (and the editor) stay on screen.
   useEffect(() => {
     if (gone) autosave.stop();
@@ -370,7 +415,7 @@ function NoteDetailInner({
    */
   const refreshRemote = useCallback(async (): Promise<RemoteRefresh> => {
     try {
-      const remote = await client.fetchQuery({ ...noteQuery(note.id), staleTime: 0 });
+      const remote = await fetchNote(note.id);
       return { status: 'ok', note: remote };
     } catch (err) {
       if (isNoteGoneError(err)) {
@@ -382,7 +427,7 @@ function NoteDetailInner({
       }
       return { status: 'error' };
     }
-  }, [autosave, client, note.id]);
+  }, [autosave, note.id]);
 
   /** Adopt the server note everywhere: draft, controller premise, cache and editor history. */
   const adoptRemote = useCallback(
@@ -428,17 +473,59 @@ function NoteDetailInner({
     const remote = result.note;
     setConflictFetchFailed(false);
     client.setQueryData(notesKeys.detail(note.id), remote);
-    if (autosave.isDirty()) {
+    if (autosave.isDirty() || pendingSync || offlineConflict) {
+      const currentDraft = draftRef.current;
+      if (offlineConflict && diffNotePatch(toNoteDraft(remote), currentDraft) !== null) {
+        autosave.enterConflict(toNoteDraft(remote), remote.updatedAt, currentDraft);
+        setDirty(true);
+      }
       setConflict(remote);
       return;
     }
     adoptRemote(remote);
-  }, [adoptRemote, autosave, client, note.id, refreshRemote]);
+  }, [adoptRemote, autosave, client, note.id, offlineConflict, pendingSync, refreshRemote]);
 
   useEffect(() => {
     autosave.setConflictListener(() => void resolveConflict());
     return () => autosave.setConflictListener(undefined);
   }, [autosave, resolveConflict]);
+
+  const handledOfflineConflictSig = useRef<string | null>(null);
+  useEffect(() => {
+    if (!offlineConflict) {
+      handledOfflineConflictSig.current = null;
+      return;
+    }
+    const sig = `${offlineConflict.baseRevision ?? ''}:${offlineConflict.serverUpdatedAt ?? ''}`;
+    if (handledOfflineConflictSig.current === sig) return;
+    let active = true;
+    void (async () => {
+      const result = await refreshRemote();
+      if (!active) return;
+      handledOfflineConflictSig.current = sig;
+      if (result.status === 'gone') return;
+      if (result.status === 'error') {
+        setConflictFetchFailed(true);
+        return;
+      }
+      const remote = result.note;
+      setConflictFetchFailed(false);
+      const currentDraft = draftRef.current;
+      const remoteDraft = toNoteDraft(remote);
+      if (diffNotePatch(remoteDraft, currentDraft) === null) {
+        await clearOfflineNoteConflict(note.id, userId);
+        adoptRemote(remote);
+        return;
+      }
+      autosave.enterConflict(remoteDraft, remote.updatedAt, currentDraft);
+      setDirty(true);
+      setConflict(remote);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [offlineConflict, refreshRemote, adoptRemote, autosave, note.id, userId]);
+
   useEffect(() => {
     if (gone) return;
     autosave.update(draft);
@@ -464,17 +551,35 @@ function NoteDetailInner({
     if (note.updatedAt <= autosave.baseRevision()) return;
     const deferred = deferredRemote.current;
     if (!deferred || note.updatedAt > deferred.updatedAt) deferredRemote.current = note;
-    if (gone || conflict || conflictFetchFailed) return;
+    if (gone || conflict || conflictFetchFailed || pendingSync || offlineConflict) return;
     if (autosave.isDirty() || autosave.isSaving()) return;
     deferredRemote.current = null;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- adopting a refetched server note
     adoptRemote(note);
-  }, [note, gone, conflict, conflictFetchFailed, autosave, adoptRemote]);
+  }, [
+    note,
+    gone,
+    conflict,
+    conflictFetchFailed,
+    pendingSync,
+    offlineConflict,
+    autosave,
+    adoptRemote,
+  ]);
 
   // Queue idle: reconcile with a snapshot that arrived mid-save, newest revision first. A
   // snapshot at or behind the saved premise is stale and dropped.
   useEffect(() => {
-    if (status !== 'saved' || dirty || gone || conflict || conflictFetchFailed) return;
+    if (
+      status !== 'saved' ||
+      dirty ||
+      gone ||
+      conflict ||
+      conflictFetchFailed ||
+      pendingSync ||
+      offlineConflict
+    )
+      return;
     const deferred = deferredRemote.current;
     if (!deferred) return;
     if (deferred.updatedAt <= autosave.baseRevision()) {
@@ -484,7 +589,17 @@ function NoteDetailInner({
     if (autosave.isDirty() || autosave.isSaving()) return;
     deferredRemote.current = null;
     adoptRemote(deferred);
-  }, [status, dirty, gone, conflict, conflictFetchFailed, autosave, adoptRemote]);
+  }, [
+    status,
+    dirty,
+    gone,
+    conflict,
+    conflictFetchFailed,
+    pendingSync,
+    offlineConflict,
+    autosave,
+    adoptRemote,
+  ]);
 
   // Note change / unmount: cancel an open censor prompt (the pre-censor draft is then normal
   // autosave material) and make the final flush while the verifier is still attached. A pending or
@@ -543,12 +658,15 @@ function NoteDetailInner({
     [client],
   );
   const structural = useMutation({
-    mutationFn: (patch: NotePatch) => patchNote(note.id, patch),
+    networkMode: 'always',
+    mutationFn: (patch: NotePatch) =>
+      patchNoteOffline(note.id, patch, { userId, currentNote: note }),
     onSuccess: refresh,
     onError: (err) => toast({ tone: 'error', message: noteErrorMessage(err) }),
   });
   const remove = useMutation({
-    mutationFn: () => deleteNote(note.id),
+    networkMode: 'always',
+    mutationFn: () => deleteNoteOffline(note.id, userId),
     onSuccess: () => {
       // Deleted on purpose: stop the queue so the navigation is not blocked by a 404 save.
       guard.discard();
@@ -558,12 +676,14 @@ function NoteDetailInner({
     onError: (err) => toast({ tone: 'error', message: noteErrorMessage(err) }),
   });
   const linkTask = useMutation({
-    mutationFn: (taskId: string) => linkNoteTask(note.id, taskId),
+    networkMode: 'always',
+    mutationFn: (taskId: string) => linkNoteTaskOffline(note.id, taskId, userId),
     onSuccess: refresh,
     onError: (err) => toast({ tone: 'error', message: noteErrorMessage(err) }),
   });
   const unlinkTask = useMutation({
-    mutationFn: (taskId: string) => unlinkNoteTask(note.id, taskId),
+    networkMode: 'always',
+    mutationFn: (taskId: string) => unlinkNoteTaskOffline(note.id, taskId, userId),
     onSuccess: refresh,
     onError: (err) => toast({ tone: 'error', message: noteErrorMessage(err) }),
   });
@@ -597,6 +717,15 @@ function NoteDetailInner({
   );
   const onUploadFile = useCallback(
     async (file: File) => {
+      if (!online) {
+        toast({
+          tone: 'error',
+          message: t('notes.uploadOffline', {
+            defaultValue: 'File uploads are unavailable while offline.',
+          }),
+        });
+        throw new Error('offline');
+      }
       try {
         const res = await uploadNoteFile(note.id, file);
         return { id: res.id, filename: res.filename, contentType: res.contentType };
@@ -605,7 +734,7 @@ function NoteDetailInner({
         throw err;
       }
     },
-    [note.id, toast],
+    [note.id, online, t, toast],
   );
   const onOpenInternal = useCallback(
     (kind: 'note' | 'task', id: string) => {
@@ -756,7 +885,11 @@ function NoteDetailInner({
             ? t('notes.saving', { defaultValue: 'Saving…' })
             : status === 'error'
               ? t('notes.saveError', { defaultValue: 'Save failed — retrying on next edit' })
-              : t('notes.saved', { defaultValue: 'Saved' });
+              : pendingSync
+                ? t('notes.savedOffline', {
+                    defaultValue: 'Saved offline — will sync when online',
+                  })
+                : t('notes.saved', { defaultValue: 'Saved' });
   const retrySave = async () => {
     setRetrying(true);
     try {
@@ -783,13 +916,14 @@ function NoteDetailInner({
         setConflictFetchFailed(true);
         return;
       }
+      await clearOfflineNoteConflict(note.id, userId);
       setConflictFetchFailed(false);
       adoptRemote(result.note);
       setFocusTicket((ticket) => ticket + 1);
     } finally {
       setConflictBusy(false);
     }
-  }, [adoptRemote, refreshRemote]);
+  }, [adoptRemote, note.id, refreshRemote, userId]);
 
   /**
    * "Keep mine": the remote revision becomes the premise, and the whole draft replaces the saved
@@ -841,7 +975,7 @@ function NoteDetailInner({
         onChange={(markdown) => setDraft((d) => ({ ...d, body: markdown }))}
         onUploadFile={onUploadFile}
         onOpenInternal={onOpenInternal}
-        searchNotes={searchNoteOptions}
+        searchNotes={(q) => searchNoteOptionsOffline(q, userId)}
         searchTasks={searchTasks}
         // Censoring ships as its own follow-up: without these callbacks the editor offers no
         // Censor, Reveal or Remove action and existing tokens show as █████ only.
@@ -897,7 +1031,8 @@ function NoteDetailInner({
   );
 
   if (card) {
-    const busy = gone || conflict || conflictFetchFailed || unsafeBody || status !== 'saved';
+    const busy =
+      gone || conflict || conflictFetchFailed || unsafeBody || status !== 'saved' || pendingSync;
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <NoteCardTitlebar
@@ -1133,6 +1268,8 @@ function NoteDetailInner({
                   dirty,
                   saving: status === 'saving',
                   frozen: censorFrozen,
+                  offline: !online,
+                  pendingSync,
                 });
                 return availability.href ? (
                   <a
@@ -1154,7 +1291,13 @@ function NoteDetailInner({
                   </span>
                 );
               })}
-              {dirty || status === 'saving' || censorFrozen ? (
+              {!online || pendingSync ? (
+                <p className="px-3 pt-1 text-xs text-muted" role="status">
+                  {t('notes.export.offline', {
+                    defaultValue: 'Export requires an internet connection.',
+                  })}
+                </p>
+              ) : dirty || status === 'saving' || censorFrozen ? (
                 <p className="px-3 pt-1 text-xs text-muted" role="status">
                   {t('notes.export.waitForSave', {
                     defaultValue: 'Waiting for the note to finish saving…',

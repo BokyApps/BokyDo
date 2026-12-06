@@ -213,6 +213,7 @@
       "thisPeriod": "this period",
       "title": "Habits",
       "todayToggle": "Today: {{name}}",
+      "waitingSync": "Waiting to sync",
       "weeklyTarget_one": "{{count}} day a week",
       "weeklyTarget_other": "{{count}} days a week",
       "weekStreak_one": "{{count}} week streak",
@@ -488,6 +489,7 @@
       "export": {
         "label": "Export",
         "markdown": "Markdown",
+        "offline": "Export requires an internet connection.",
         "pdf": "PDF",
         "waitForSave": "Waiting for the note to finish saving…",
         "word": "Word"
@@ -514,6 +516,7 @@
       "newFirst": "Create your first note",
       "newFromTask": "New note from task",
       "noLinkedTasks": "No tasks linked yet.",
+      "offlineConflictList": "Some offline edits need conflict resolution:",
       "openFullScreen": "Open full screen",
       "other": "Notes",
       "picker": {
@@ -525,6 +528,7 @@
       "restore": "Restore",
       "retrySave": "Retry save",
       "saved": "Saved",
+      "savedOffline": "Saved offline — will sync when online",
       "saveError": "Save failed — retrying on next edit",
       "saving": "Saving…",
       "search": "Search notes",
@@ -554,7 +558,9 @@
       "unlinkTask": "Unlink task",
       "unpin": "Unpin",
       "unsafeSave": "This note couldn't be saved safely — please copy your text and report it",
-      "untitled": "Untitled"
+      "untitled": "Untitled",
+      "uploadOffline": "File uploads are unavailable while offline.",
+      "waitingSync": "Waiting to sync"
     },
     "notifications": {
       "aProject": "a project",

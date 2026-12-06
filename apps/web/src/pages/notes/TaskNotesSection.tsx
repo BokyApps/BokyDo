@@ -4,15 +4,14 @@ import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/ui.js';
 import { LinkIcon } from '../../components/icons.js';
+import { noteErrorMessage, notesKeys } from '../../lib/notes.js';
 import {
-  createNote,
-  linkNoteTask,
-  noteErrorMessage,
-  notesKeys,
-  searchNoteOptions,
-  taskNotesQuery,
-  unlinkNoteTask,
-} from '../../lib/notes.js';
+  createNoteOffline,
+  linkNoteTaskOffline,
+  searchNoteOptionsOffline,
+  taskNotesQueryOffline,
+  unlinkNoteTaskOffline,
+} from '../../lib/notes-offline.js';
 import { useToast } from '../../lib/toasts.js';
 import { ResourcePicker, type PickerItem } from './ResourcePicker.js';
 
@@ -24,7 +23,7 @@ export function TaskNotesSection({ taskId, taskContent }: { taskId: string; task
   const toast = useToast();
   const [pickerOpen, setPickerOpen] = useState(false);
 
-  const list = useQuery(taskNotesQuery(taskId));
+  const list = useQuery(taskNotesQueryOffline(taskId));
   // Provenance (P5): the server answers where each link comes from, so the panel no longer fetches
   // every note body (one detail request per note) just to guess it from the Markdown.
   const notes = list.data?.notes ?? [];
@@ -34,20 +33,23 @@ export function TaskNotesSection({ taskId, taskContent }: { taskId: string; task
   }, [client, taskId]);
 
   const link = useMutation({
-    mutationFn: (noteId: string) => linkNoteTask(noteId, taskId),
+    networkMode: 'always',
+    mutationFn: (noteId: string) => linkNoteTaskOffline(noteId, taskId),
     onSuccess: refresh,
     onError: (err) => toast({ tone: 'error', message: noteErrorMessage(err) }),
   });
   const unlink = useMutation({
-    mutationFn: (noteId: string) => unlinkNoteTask(noteId, taskId),
+    networkMode: 'always',
+    mutationFn: (noteId: string) => unlinkNoteTaskOffline(noteId, taskId),
     onSuccess: refresh,
     onError: (err) => toast({ tone: 'error', message: noteErrorMessage(err) }),
   });
   const newFromTask = useMutation({
+    networkMode: 'always',
     mutationFn: () => {
       const id = crypto.randomUUID();
       const label = taskContent.replace(/[\][()]/g, '').trim() || 'Task';
-      return createNote({
+      return createNoteOffline({
         id,
         title: taskContent.slice(0, 200),
         body: `[${label}](bokydo:task/${taskId})`,
@@ -64,7 +66,7 @@ export function TaskNotesSection({ taskId, taskContent }: { taskId: string; task
 
   const noteSearch = useCallback(
     (q: string): Promise<PickerItem[]> =>
-      searchNoteOptions(q).then((r) => r.map((n) => ({ id: n.id, label: n.title }))),
+      searchNoteOptionsOffline(q).then((r) => r.map((n) => ({ id: n.id, label: n.title }))),
     [],
   );
 

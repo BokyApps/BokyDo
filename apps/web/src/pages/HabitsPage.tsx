@@ -1,48 +1,52 @@
-import type { HabitSummary, HabitsResponse } from '@bokydo/shared';
+import type { HabitSummary } from '@bokydo/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Page, ViewHeader } from '../components/ViewHeader.js';
 import { Alert, Button, Card, Dialog, SelectField, TextField } from '../components/ui.js';
-import { api } from '../lib/api.js';
 import { useConfirm } from '../lib/confirm.js';
+import { todayIn } from '../lib/dates.js';
+import {
+  checkInHabitOffline,
+  deleteHabitOffline,
+  habitsQueryOptions,
+  saveHabitOffline,
+  usePendingHabitsCount,
+  type HabitInput,
+} from '../lib/habits.js';
 import { errorMessage } from '../lib/messages.js';
-
-type HabitInput = { id?: string; name: string; period: 'day' | 'week'; target: number };
-const queryKey = ['habits'];
-const pathFor = (id: string) => `/api/v1/habits/${encodeURIComponent(id)}`;
+import { usePreferences, useSyncState, useTimeZone } from '../lib/sync.js';
 
 export function HabitsPage() {
   const { t } = useTranslation();
   const client = useQueryClient();
   const confirm = useConfirm();
+  const userId = useSyncState().user?.id ?? null;
+  const prefs = usePreferences();
+  const today = todayIn(useTimeZone());
+  const pendingCount = usePendingHabitsCount();
   const [editing, setEditing] = useState<HabitSummary | null | false>(false);
-  const list = useQuery({
-    queryKey,
-    refetchInterval: 60_000,
-    queryFn: () => api<HabitsResponse>('GET', '/api/v1/habits'),
-  });
-  const refresh = () => client.invalidateQueries({ queryKey });
+  const list = useQuery(habitsQueryOptions(userId, today, prefs.weekStart));
   const save = useMutation({
+    networkMode: 'always',
     mutationFn: ({ habitId, body }: { habitId?: string; body: HabitInput }) =>
-      api<{ habit: HabitSummary }>(
-        habitId ? 'PATCH' : 'POST',
-        habitId ? pathFor(habitId) : '/api/v1/habits',
-        body,
-      ),
-    onSuccess: async () => {
-      await refresh();
+      saveHabitOffline({ habitId, body, userId, today, weekStart: prefs.weekStart }, client),
+    onSuccess: () => {
       setEditing(false);
     },
   });
   const remove = useMutation({
-    mutationFn: (id: string) => api<null>('DELETE', pathFor(id)),
-    onSuccess: refresh,
+    networkMode: 'always',
+    mutationFn: (id: string) =>
+      deleteHabitOffline({ habitId: id, userId, today, weekStart: prefs.weekStart }, client),
   });
   const checkIn = useMutation({
+    networkMode: 'always',
     mutationFn: ({ id, date, completed }: { id: string; date: string; completed: boolean }) =>
-      api<{ habit: HabitSummary }>('PUT', `${pathFor(id)}/check-ins/${date}`, { completed }),
-    onSuccess: refresh,
+      checkInHabitOffline(
+        { habitId: id, date, completed, userId, today, weekStart: prefs.weekStart },
+        client,
+      ),
   });
   const onDelete = async (habit: HabitSummary) => {
     if (
@@ -66,15 +70,25 @@ export function HabitsPage() {
           defaultValue: 'Build routines with small, repeatable check-ins.',
         })}
         actions={
-          <Button
-            disabled={save.isPending}
-            onClick={() => {
-              save.reset();
-              setEditing(null);
-            }}
-          >
-            {t('habits.add', { defaultValue: 'Add habit' })}
-          </Button>
+          <div className="flex items-center gap-2">
+            {pendingCount > 0 && (
+              <span
+                role="status"
+                className="rounded-full border border-line bg-surface-alt px-2.5 py-0.5 text-xs text-muted"
+              >
+                {t('habits.waitingSync', { defaultValue: 'Waiting to sync' })}
+              </span>
+            )}
+            <Button
+              disabled={save.isPending}
+              onClick={() => {
+                save.reset();
+                setEditing(null);
+              }}
+            >
+              {t('habits.add', { defaultValue: 'Add habit' })}
+            </Button>
+          </div>
         }
       />
       <div className="mx-auto max-w-3xl space-y-4">

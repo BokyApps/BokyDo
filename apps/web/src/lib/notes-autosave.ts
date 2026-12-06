@@ -88,6 +88,8 @@ export class NoteAutosave {
    * page sets it synchronously before opening the password prompt.
    */
   private frozen = false;
+  /** True only while keepMine() is committing a full overwrite so offline queueing can bypass stale queues. */
+  private keepingMine = false;
   /** The verified token save that failed; a retry must reuse its body AND premise. */
   private pendingCensorSave: { body: string; expectedUpdatedAt: string } | null = null;
   private stopped = false;
@@ -98,6 +100,7 @@ export class NoteAutosave {
   private conflictListener: (() => void) | undefined;
   /** Registered after mount so the page's verifier can read its latest editor state. */
   private prepareHook: PreparePatch | undefined;
+  private saveHook: AutosaveDeps['save'] | undefined;
 
   constructor(
     private readonly deps: AutosaveDeps,
@@ -156,8 +159,10 @@ export class NoteAutosave {
     this.saving = true;
     if (!silent) this.deps.onStatus('saving');
     let ok = false;
+    this.keepingMine = full;
     try {
-      const revision = await this.deps.save(patch, this.baseRevisionValue);
+      const save = this.saveHook ?? this.deps.save;
+      const revision = await save(patch, this.baseRevisionValue);
       this.baseRevisionValue = revision;
       if (prepared.bodyUnsafe) {
         // Only the fields actually sent are acknowledged; the body stays dirty on purpose.
@@ -184,6 +189,7 @@ export class NoteAutosave {
         this.deps.onError?.(err);
       }
     } finally {
+      this.keepingMine = false;
       this.saving = false;
       for (const resolve of this.idleWaiters.splice(0)) resolve();
       this.afterCommit();
@@ -236,6 +242,11 @@ export class NoteAutosave {
     this.prepareHook = hook;
   }
 
+  /** Update the persistence callback outside render while keeping the 2-arg signature. */
+  setSave(hook: AutosaveDeps['save']): void {
+    this.saveHook = hook;
+  }
+
   /** Whether a 409 is waiting for the user's choice. */
   isConflicted(): boolean {
     return this.conflicted;
@@ -244,6 +255,11 @@ export class NoteAutosave {
   /** Whether the censor freeze is active. */
   isFrozen(): boolean {
     return this.frozen;
+  }
+
+  /** Whether Keep mine is currently overwriting the remote note. */
+  isKeepMine(): boolean {
+    return this.keepingMine;
   }
 
   /** Whether the draft differs from the last acknowledged server snapshot. */
@@ -370,7 +386,8 @@ export class NoteAutosave {
     this.saving = true;
     this.deps.onStatus('saving');
     try {
-      const revision = await this.deps.save({ body: request.body }, request.expectedUpdatedAt);
+      const save = this.saveHook ?? this.deps.save;
+      const revision = await save({ body: request.body }, request.expectedUpdatedAt);
       this.baseRevisionValue = revision;
       this.baseline.body = request.body;
       this.draft.body = request.body;
@@ -426,6 +443,19 @@ export class NoteAutosave {
     this.baseRevisionValue = revision;
     this.baseline = clone(snapshot);
     this.draft = clone(snapshot);
+  }
+
+  /** Enter the conflict state with a fresh server snapshot while preserving the unsaved local draft. */
+  enterConflict(baseline: NoteDraft, revision: string, draft: NoteDraft): void {
+    this.clearTimer();
+    this.stopped = false;
+    this.conflicted = true;
+    this.saving = false;
+    this.pending = false;
+    this.baseRevisionValue = revision;
+    this.baseline = clone(baseline);
+    this.draft = clone(draft);
+    this.deps.onStatus('conflict');
   }
 
   /** A 404: stop autosaving altogether (the draft stays on screen). */
