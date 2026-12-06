@@ -1,8 +1,17 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { RevealController, installRevealDismissal } from './reveal-controller.js';
 
 const ANCHOR = { top: 0, left: 0, bottom: 0, right: 0 };
+const originalVisibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+
+afterEach(() => {
+  if (originalVisibilityDescriptor) {
+    Object.defineProperty(document, 'visibilityState', originalVisibilityDescriptor);
+  } else {
+    delete (document as { visibilityState?: unknown }).visibilityState;
+  }
+});
 
 describe('P4: a reveal does not survive losing the window', () => {
   it('closes a mounted overlay on window blur', async () => {

@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { DEFAULT_PREFERENCES, type Command, type Task } from '@bokydo/shared';
 import { emptyState, type SyncSnapshot } from '@bokydo/sync-client';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   offlineEnabled,
   pruneOffline,
@@ -78,8 +78,12 @@ function snapshot(id: string): SyncSnapshot {
 }
 
 beforeEach(async () => {
-  (globalThis as { localStorage?: unknown }).localStorage = new MemoryStorage();
+  vi.stubGlobal('localStorage', new MemoryStorage());
   await wipeOffline();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('offline copy', () => {
