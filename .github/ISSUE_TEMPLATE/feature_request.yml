@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an improvement or workflow addition
+title: '[Feature]: '
+labels: ['enhancement']
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow
+      description: What are you trying to accomplish that BokyDo doesn't handle cleanly yet?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How would you expect this to behave across Web, Server, or Android?
+    validations:
+      required: true

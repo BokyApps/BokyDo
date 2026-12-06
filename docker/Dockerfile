@@ -1,5 +1,5 @@
 # ---- build ---------------------------------------------------------------------------------------
-FROM node:22-bookworm-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5 AS build
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS build
 RUN npm install -g pnpm@12.9.1 && npm cache clean --force
 WORKDIR /src
 
@@ -38,32 +38,7 @@ RUN pnpm -r build \
  && chmod 0755 /cli/bokydo \
  && mkdir -m 0700 /skel-data /skel-db-secret
 
-FROM gcr.io/distroless/nodejs22-debian13:nonroot@sha256:ec2313763dd43931543bd03830466e0c409ce73a487e8d46f10db72d3b816c1c AS runtime-base
-
-# Distroless has not incorporated DSA-6613-1 (zlib) or the libzstd fix for CVE-2026-124851 yet.
-# Download the exact fixed packages through Debian's signed repository and carry each library
-# with its dpkg inventory, so scanners see the fixed versions.
-FROM build AS runtime-security
-# The slim build image omits system CAs; reuse the runtime's trust store for HTTPS APT.
-COPY --from=runtime-base /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-RUN printf 'deb https://security.debian.org/debian-security trixie-security main\n' > /tmp/security.list \
- && apt-get update -o Dir::Etc::sourcelist=/tmp/security.list -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any \
- && mkdir /security-download /runtime-security \
- && cd /security-download \
- && apt-get install --download-only --no-install-recommends -y \
-      -o Dir::Etc::sourcelist=/tmp/security.list -o Dir::Etc::sourceparts=- \
-      -o Dir::Cache::archives=/security-download \
-      'zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1' 'libzstd1=1.5.7+dfsg-1+deb13u1' \
- && test "$(ls ./*.deb | wc -l)" -eq 2 \
- && mkdir -p /runtime-security/var/lib/dpkg/status.d \
- && for deb in ./*.deb; do \
-      pkg="$(dpkg-deb -f "$deb" Package)" \
-      && dpkg-deb -x "$deb" /runtime-security \
-      && dpkg-deb -f "$deb" > "/runtime-security/var/lib/dpkg/status.d/$pkg" \
-      && rm -rf /package-metadata && mkdir /package-metadata \
-      && dpkg-deb -e "$deb" /package-metadata \
-      && cp /package-metadata/md5sums "/runtime-security/var/lib/dpkg/status.d/$pkg.md5sums" || exit 1; \
-    done
+FROM gcr.io/distroless/nodejs22-debian13:nonroot@sha256:df9874dc88ade797f8d64afe03815591fc71eb3d8d4a86bf2bda04275b21dab1 AS runtime-base
 
 # ---- runtime -------------------------------------------------------------------------------------
 # Distroless: no shell, no package manager, runs as uid 65532.
@@ -74,10 +49,10 @@ LABEL org.opencontainers.image.source="https://github.com/BokyApps/BokyDo" \
       org.opencontainers.image.title="BokyDo" \
       org.opencontainers.image.version="${BOKYDO_VERSION}" \
       org.opencontainers.image.revision="${BOKYDO_REVISION}"
-COPY --from=runtime-security /runtime-security/ /
 WORKDIR /app
 ENV NODE_ENV=production
 ENV BOKYDO_FONT_DIR=/app/fonts
+ENV BOKYDO_VERSION=${BOKYDO_VERSION}
 ENV BOKYDO_REVISION=${BOKYDO_REVISION}
 COPY --from=build /out/package.json ./package.json
 COPY --from=build /out/node_modules ./node_modules

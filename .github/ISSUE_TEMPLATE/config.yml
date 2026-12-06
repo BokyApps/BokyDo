@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private)
+    url: https://github.com/BokyApps/BokyDo/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.
+  - name: Questions & Self-Hosting Help (Discussions)
+    url: https://github.com/BokyApps/BokyDo/discussions
+    about: Ask setup, reverse proxy, or workflow questions in Discussions.

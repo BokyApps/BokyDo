@@ -45,16 +45,29 @@ export function MobileAppSettings() {
           </p>
         )}
         {release.isError && (
-          <>
-            <p className="text-sm text-muted">
-              {t('settings.mobile.unavailable', {
-                defaultValue: 'The Android download is currently unavailable on this server.',
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <a
+                href="https://github.com/BokyApps/BokyDo/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center rounded-lg bg-accent px-4 py-2 text-sm font-medium text-on-accent hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                {t('settings.mobile.githubReleases', {
+                  defaultValue: 'Download from GitHub Releases',
+                })}
+              </a>
+              <Button variant="secondary" onClick={() => void release.refetch()}>
+                {t('settings.mobile.retry', { defaultValue: 'Try again' })}
+              </Button>
+            </div>
+            <p className="text-xs text-muted">
+              {t('settings.mobile.unavailableNote', {
+                defaultValue:
+                  'Track updates automatically with Obtainium (https://github.com/BokyApps/BokyDo), or serve a release APK at /downloads/android.json on this host.',
               })}
             </p>
-            <Button variant="secondary" onClick={() => void release.refetch()}>
-              {t('settings.mobile.retry', { defaultValue: 'Try again' })}
-            </Button>
-          </>
+          </div>
         )}
         {release.data && (
           <>
