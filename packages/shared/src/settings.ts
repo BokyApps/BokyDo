@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { aiRoutingSchema, privateAllowlistEntrySchema } from './ai.js';
+import { privateAllowlistEntrySchema } from './ip.js';
 import { timeZoneSchema } from './preferences.js';
 import { pushHostEntrySchema } from './push.js';
 
@@ -181,36 +181,9 @@ export const settingDefinitions = {
     secret: true,
   },
 
-  /** Users may add their own provider keys (their usage is metered but not budgeted). */
-  'ai.userKeys': { schema: z.boolean(), default: true, secret: false },
   /**
-   * Experimental: users may sign in to their own AI subscriptions (SuperGrok) instead of adding
-   * a key. Off by default: these flows aren't official APIs and may change (ADR 0017).
-   */
-  'ai.subscriptionSignIn': { schema: z.boolean(), default: false, secret: false },
-  /** Who may use the instance's routing and keys, which count against the budgets below. */
-  'ai.instanceAccess': {
-    schema: z.enum(['off', 'admins', 'everyone']),
-    default: 'admins',
-    secret: false,
-  },
-  /** Per-user monthly (UTC) token budget on instance keys; null = unlimited. */
-  'ai.monthlyTokenBudget': {
-    schema: z.number().int().min(0).max(10_000_000_000).nullable(),
-    default: 1_000_000,
-    secret: false,
-  },
-  /** Per-user monthly (UTC) speech-to-text minutes on instance keys; null = unlimited. */
-  'ai.monthlyAudioMinutes': {
-    schema: z.number().int().min(0).max(1_000_000).nullable(),
-    default: 300,
-    secret: false,
-  },
-  /** Feature → instance credential + model. */
-  'ai.routing': { schema: aiRoutingSchema, default: {}, secret: false },
-  /**
-   * Private networks that instance AI credentials (e.g. a local Ollama) may reach. Users' own
-   * credentials only ever reach the public internet.
+   * Private networks that instance outbound connections (such as self-hosted webhooks or push
+   * services) may reach when explicitly allow-listed by the admin.
    */
   'network.privateAllowlist': {
     schema: z.array(privateAllowlistEntrySchema).max(20),

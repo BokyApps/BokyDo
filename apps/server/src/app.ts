@@ -72,8 +72,6 @@ export interface AppDeps {
   onRestored?: () => void;
   /** DNS for the SSRF-safe outbound client; injectable for tests. */
   resolver?: Resolver;
-  /** Test-only plugin setup before access hooks (for upgrade lifecycle handling). */
-  configurePluginsForTest?: (app: FastifyInstance) => Promise<void> | void;
   /** Test fixture routes. Production callers must not provide these hooks. */
   configureForTest?: (app: FastifyInstance, deps: AppDeps) => Promise<void> | void;
   /** Tests only: the network the Todoist importer reads through. */
@@ -262,7 +260,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   await app.register(cookie);
-  await deps.configurePluginsForTest?.(app);
   await registerSecurityHeaders(app, settings);
   registerAccessControl(app, { settings, sessions, tokens: apiTokens });
 

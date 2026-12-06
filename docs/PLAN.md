@@ -40,7 +40,7 @@ D1, D3, D4, D5 (as passphrase), D7 confirmed 2026-10-04.
 
 | # | Decision | Recommendation | Why |
 |---|---|---|---|
-| D1 | Language/stack | **TypeScript end-to-end** (server + web) ✅ confirmed | The NL quick-add parser and the filter query language must run *as you type* in the browser **and** authoritatively on the server/API/MCP. One implementation in a shared package removes a whole class of "web says Tuesday, server says Wednesday" bugs. Best-in-class libs for WebAuthn (SimpleWebAuthn), OAuth server (`oidc-provider`, OpenID-certified), MCP (official TS SDK), multi-provider AI (Vercel AI SDK). |
+| D1 | Language/stack | **TypeScript end-to-end** (server + web) ✅ confirmed | The NL quick-add parser and the filter query language must run *as you type* in the browser **and** authoritatively on the server/API/MCP. One implementation in a shared package removes a whole class of "web says Tuesday, server says Wednesday" bugs. Best-in-class libs for WebAuthn (SimpleWebAuthn), OAuth server (`oidc-provider`, OpenID-certified), and MCP (official TS SDK). |
 | D2 | Database | **PostgreSQL 17** (bundled in compose) | Multi-user collaboration, row-level locking, robust JSON, full-text search, and `pg-boss` job queue → no Redis needed. Fewer moving parts = smaller attack surface. |
 | D3 | Android | **Native Kotlin + Compose + Glance** (not Flutter) ✅ confirmed | Widgets are a headline feature and are native-only on Android anyway (Flutter needs native widget code regardless). Native gives Room/WorkManager/AlarmManager/Credential Manager without bridges. |
 | D4 | License | **AGPL-3.0** ✅ confirmed | Keeps it free: anyone offering it as a hosted service must publish changes. Same choice as Vikunja. (MIT if you'd rather maximise adoption.) |
@@ -333,7 +333,7 @@ Implemented behind the `decision` capability with an **LLM fallback** (structure
 - Passwords: Argon2id; breached-password check optional; no composition rules, min length 12.
 - Sessions: server-side, `__Host-` cookies, `HttpOnly; Secure; SameSite=Lax`, rotation on login/privilege change, idle + absolute timeouts, list/revoke sessions.
 - CSRF: double-submit token on all cookie-authenticated state changes; API tokens never accepted from cookies.
-- Strict CSP with nonces, no inline script, `frame-ancestors 'none'`, HSTS when HTTPS, COOP/CORP, Permissions-Policy (mic for this origin only, for Ramble: `microphone=(self)`, since a per-route policy can't work in a single-page app).
+- Strict CSP with nonces, no inline script, `frame-ancestors 'none'`, HSTS when HTTPS, COOP/CORP, Permissions-Policy (`camera=(), geolocation=(), microphone=(), payment=(), usb=()`).
 - Markdown in descriptions/comments rendered through a sanitiser (allowlist), links `rel="noopener noreferrer nofollow"`.
 - Attachments: size/type limits, magic-byte sniffing, stored outside webroot under random names, served with `Content-Disposition: attachment` + `X-Content-Type-Options: nosniff`; images re-encoded for previews; SVG never rendered inline.
 - **SSRF-safe outbound client** (single module, used everywhere: AI endpoints, SMTP host, webhooks, link titles, avatars, iCal): scheme allowlist, resolve-then-pin IP, block private/link-local/metadata ranges unless admin-allowlisted, redirect re-validation, timeouts and size caps.
@@ -630,7 +630,7 @@ iOS app (+ widgets), Wear OS (Ramble on wrist), desktop (Tauri) with global quic
 - Before every push: gitleaks over git history; no `.claude`, `.env`, keys or secret dirs tracked; commits use the GitHub no-reply address; no local paths, personal emails or test passwords in tracked files. Never commit walkthrough credentials.
 - Upgrading a running instance: dump the database first, `docker compose up -d --build`, check health and that data is intact; remove dangling BokyDo images afterwards (repeat, since each removal exposes parent layers).
 
-**Code map (where things live):** `packages/shared` (model, command schemas, preferences, settings, `csv.ts` and `template.ts`: CSV and Todoist-format templates), `packages/nlp` (quick add, dates, recurrence, `zonedInstant`), `packages/filter-query`, `packages/sync-client` (optimistic reducers, state), `packages/themes`; `apps/server/src` — `sync/` (engine, handlers, policy), `workspaces/`, `projects/` (invites), `attachments/`, `notifications/`, `reminders/`, `delivery/` (outbox, email, Web Push, digest), `jobs/` (runner), `calendar/` (iCal writer, feed routes), `auth/`, `admin/`, `settings/`, `http/` (access control, headers); `apps/web/src` — `pages/`, `components/`, `lib/` (`lib/templates/`: import planner, exporter, gallery); `apps/web/public/sw.js` (push service worker).
+**Code map (where things live):** `packages/shared` (model, command schemas, preferences, settings, `csv.ts` and `template.ts`: CSV and Todoist-format templates), `packages/nlp` (quick add, dates, recurrence, `zonedInstant`), `packages/filter-query`, `packages/sync-client` (optimistic reducers, state), `packages/themes`; `apps/server/src` — `sync/` (engine, handlers, policy), `workspaces/`, `projects/` (invites), `attachments/`, `habits/`, `notes/`, `note-export/`, `tasks/`, `delivery/` (outbox, email, Web Push, digest), `jobs/` (runner), `calendar/` (iCal writer, feed routes), `import/`, `account/`, `backup/`, `android/`, `rest/`, `oauth/`, `mcp/`, `webhooks/`, `notifications/`, `reminders/`, `auth/`, `admin/`, `settings/`, `http/` (access control, headers), `zip/`; `apps/web/src` — `pages/`, `components/`, `lib/` (`lib/templates/`: import planner, exporter, gallery); `apps/web/public/sw.js` (offline cache & push service worker).
 
 ---
 
@@ -660,9 +660,10 @@ iOS app (+ widgets), Wear OS (Ramble on wrist), desktop (Tauri) with global quic
 | Sharing, assigning, roles, workspaces/teams, folders | ✅ | W5 |
 | Activity log | ✅ | W5 |
 | Notifications (in-app, email, push) | ✅ | W6 |
-| Ramble (voice → tasks, live edits) | ✅ | W8 |
-| AI Assist (break down, filter assist) | ✅ | W9 |
-| Habits: independent check-ins, goals and streaks | ✅ | Replaces W11 task gamification |
+| Ramble (voice → tasks, live edits) | ➖ retired (`external-integrations` ADR 0021 superseded; use REST/MCP with an external agent) | W8 (retired) |
+| AI Assist (break down, filter assist) | ➖ retired (use external agents over MCP) | W9 (retired) |
+| Habits: independent check-ins, goals and streaks | ✅ | W11 |
+| Notes: Markdown WYSIWYG, links, files, export (MD/DOCX/PDF) | ✅ | W14 (ADR 0025) |
 | Templates (import/export, gallery) | ✅ | W11 |
 | Import / export / backups | ✅ | W11 |
 | Calendar feed / calendar sync | ✅ feed / ⏳ 2-way sync | W11 / Phase 3 |
@@ -671,13 +672,13 @@ iOS app (+ widgets), Wear OS (Ramble on wrist), desktop (Tauri) with global quic
 | Themes, dark mode | ✅ **plus** 10 terminal-theme families (Catppuccin, Gruvbox, Dracula, Nord, Tokyo Night, Solarized, One Dark, Rosé Pine, Everforest, Kanagawa) on web, Android and widgets | W2 / A2 / A4 |
 | Font choice, text size | ➕ Beyond Todoist: 8 self-hosted font families incl. accessibility fonts, size and density | W2 / A2 |
 | Time zone setting, travel detection | ✅ plus smart search by city, country, abbreviation or offset | W2 / A2 |
-| Search | ✅ (+ semantic) | W2/W9 |
+| Search | ✅ (full-text) | W2 |
 | REST/Sync API, webhooks | ✅ | W10 |
 | Integrations marketplace | ➖ replaced by API + MCP + webhooks | W10 |
 | Android app + widgets + Quick Settings tile + share | ✅ | A1–A4 |
 | Wear OS / iOS / desktop apps | ⏳ Phase 3 | — |
 | 2FA | ✅ (TOTP **+ passkeys**) | W1 |
-| **Beyond Todoist:** self-host, BYOK AI any provider, MCP server, decision-model triage, local-first reminders without Google | ✅ | W7–W10, A3 |
+| **Beyond Todoist:** self-host, habits, linked rich-text notes, MCP server, local-first reminders without Google | ✅ | W7, W10–W14, A3 |
 
 ## Appendix B — Sources consulted
 - Todoist Ramble: https://www.todoist.com/help/articles/dictate-to-add-tasks-with-ramble-P1Raq7vVF · https://www.producttalk.org/building-todoist-ramble-how-doist-turned-voice-braindumps-into-real-time-task-capture/

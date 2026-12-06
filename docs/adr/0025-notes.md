@@ -1,6 +1,6 @@
 # ADR 0025: Notes
 
-- Status: Proposed (2026-11-18)
+- Status: Accepted / Implemented (2026-11-20; password-censoring UI deferred to W14b)
 - Decision: owner requested a Keep-style notes section alongside tasks
 
 ## Context

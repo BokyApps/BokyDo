@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { classifyIp, formatIp, inCidr, parseCidr, parseIp } from './ip.js';
+import {
+  classifyIp,
+  formatIp,
+  inCidr,
+  parseCidr,
+  parseIp,
+  privateAllowlistEntrySchema,
+} from './ip.js';
 
 const cls = (s: string) => {
   const ip = parseIp(s);
@@ -109,5 +116,14 @@ describe('classifyIp', () => {
     ]) {
       expect(cls(s), s).toBe('public');
     }
+  });
+
+  it('accepts CIDRs and hostnames in the private allow-list', () => {
+    const ok = (v: string) => privateAllowlistEntrySchema.safeParse(v).success;
+    for (const v of ['10.0.0.0/8', 'fd00::/8', '192.168.1.5', 'ollama', 'gpu-box.lan'])
+      expect(ok(v), v).toBe(true);
+    for (const v of ['localhost', 'a.localhost', '10.0.0.1/8', '127.1', 'http://x', 'a b'])
+      expect(ok(v), v).toBe(false);
+    expect(privateAllowlistEntrySchema.parse(' Ollama ')).toBe('ollama');
   });
 });
