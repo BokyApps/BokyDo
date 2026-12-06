@@ -1,6 +1,7 @@
 import type { Appearance, Preferences, PreferencesPatch } from '@bokydo/shared';
 import { FAMILIES, FONTS, getTheme, TEXT_SIZES, THEMES, type Mode } from '@bokydo/themes';
 import type { ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { AccountDataSettings } from '../components/AccountDataSettings.js';
 import { ApiAccessSettings } from '../components/ApiAccessSettings.js';
@@ -11,6 +12,7 @@ import { TimeZonePicker } from '../components/TimeZonePicker.js';
 import { Card, Checkbox, SelectField } from '../components/ui.js';
 import { Page, ViewHeader } from '../components/ViewHeader.js';
 import { AUTO_LANGUAGE, LANGUAGES, rememberLanguage } from '../i18n.js';
+import { adminUpdatesQuery } from '../lib/queries.js';
 import { usePreferences, useSend, useSyncState } from '../lib/sync.js';
 import { useTranslation } from 'react-i18next';
 import { CalendarSettings } from './CalendarSettings.js';
@@ -19,6 +21,7 @@ import { AccountSecurityPage } from './AccountSecurityPage.js';
 import { AdminUsersPage } from './AdminUsersPage.js';
 import { AdminSettingsPage } from './AdminSettingsPage.js';
 import { AdminBackupsPage } from './AdminBackupsPage.js';
+import { AdminUpdatesPage } from './AdminUpdatesPage.js';
 
 /** How each catalogue calls itself, in its own language. */
 const LANGUAGE_NAMES: Record<(typeof LANGUAGES)[number], string> = { en: 'English' };
@@ -33,13 +36,20 @@ type Tab =
   | 'data'
   | 'device'
   | 'mobile';
-type SettingsSection = Tab | 'security' | 'admin-users' | 'admin-instance' | 'admin-backups';
+type SettingsSection =
+  Tab | 'security' | 'admin-users' | 'admin-instance' | 'admin-backups' | 'admin-updates';
 export function SettingsPage({ initialTab = 'themes' }: { initialTab?: SettingsSection }) {
   const { t } = useTranslation();
   const prefs = usePreferences();
   const send = useSend();
   const state = useSyncState();
   const isAdmin = Boolean(state.user?.isAdmin);
+  const { data: updateStatus } = useQuery({
+    ...adminUpdatesQuery,
+    enabled: isAdmin,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
   const tab = initialTab;
   const update = (patch: PreferencesPatch) => send('user_update_preferences', patch);
   const personal = [
@@ -76,6 +86,11 @@ export function SettingsPage({ initialTab = 'themes' }: { initialTab?: SettingsS
       t('settings.tabs.adminBackups', { defaultValue: 'Backups' }),
       '/settings/admin/backups',
     ],
+    [
+      'admin-updates',
+      t('settings.tabs.adminUpdates', { defaultValue: 'Updates' }),
+      '/settings/admin/updates',
+    ],
   ] as const;
   const groups = [
     [t('settings.groups.personal', { defaultValue: 'Personal' }), personal],
@@ -108,9 +123,17 @@ export function SettingsPage({ initialTab = 'themes' }: { initialTab?: SettingsS
                     key={key}
                     to={to}
                     aria-current={tab === key ? 'page' : undefined}
-                    className={`block rounded-lg px-3 py-2 text-sm ${tab === key ? 'bg-surface-alt font-medium text-fg' : 'text-muted hover:bg-surface-alt hover:text-fg'}`}
+                    className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm ${tab === key ? 'bg-surface-alt font-medium text-fg' : 'text-muted hover:bg-surface-alt hover:text-fg'}`}
                   >
-                    {label}
+                    <span>{label}</span>
+                    {key === 'admin-updates' && updateStatus?.updateAvailable && (
+                      <span
+                        className="size-2 shrink-0 rounded-full bg-accent"
+                        aria-label={t('settings.tabs.updateAvailableDot', {
+                          defaultValue: 'Update ready',
+                        })}
+                      />
+                    )}
                   </Link>
                 ))}
               </div>
@@ -131,6 +154,7 @@ export function SettingsPage({ initialTab = 'themes' }: { initialTab?: SettingsS
           {tab === 'admin-users' && isAdmin && <AdminUsersPage embedded />}
           {tab === 'admin-instance' && isAdmin && <AdminSettingsPage embedded />}
           {tab === 'admin-backups' && isAdmin && <AdminBackupsPage embedded />}
+          {tab === 'admin-updates' && isAdmin && <AdminUpdatesPage embedded />}
         </div>
       </div>
     </Page>

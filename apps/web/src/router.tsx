@@ -223,6 +223,9 @@ const routeTree = rootRoute.addChildren([
     appPage('/settings/admin/backups', () => <SettingsPage initialTab="admin-backups" />, {
       adminOnly: true,
     }),
+    appPage('/settings/admin/updates', () => <SettingsPage initialTab="admin-updates" />, {
+      adminOnly: true,
+    }),
     createRoute({
       getParentRoute: () => appRoute,
       path: '/settings/appearance',

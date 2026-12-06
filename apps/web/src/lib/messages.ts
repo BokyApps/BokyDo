@@ -20,6 +20,12 @@ const CONFLICTS: Record<string, string> = {
   setup_expired: 'That took too long. Start again.',
   totp_already_enabled: 'An authenticator app is already set up.',
   no_second_factor: 'Set up two-factor authentication first.',
+  no_ready_update: 'No verified ready-to-pull update is available right now.',
+  update_target_changed:
+    'A newer ready-to-pull update replaced that target. Refresh and review before updating.',
+  updater_not_configured:
+    'Configure an external updater endpoint first, or run the Docker command below.',
+  update_in_progress: 'An update is already running. Wait for the server to finish restarting.',
 };
 
 /** Human-readable text for an API error. */
@@ -53,6 +59,12 @@ export function errorMessage(err: unknown): string {
       return "This request didn't come from your BokyDo address. Open BokyDo at its public URL and try again.";
     case 'smtp_failed':
       return `The mail server rejected the message (${err.body?.message ?? 'unknown error'}).`;
+    case 'updater_blocked':
+      return 'That updater address is blocked by network policy (loopback and cloud metadata addresses are disallowed).';
+    case 'updater_failed':
+      return err.body?.message
+        ? `The external updater failed (${err.body.message}).`
+        : 'The external updater could not complete the update.';
     case 'limit_exceeded':
       return "You've reached the limit for this.";
     case 'unsupported_media_type':

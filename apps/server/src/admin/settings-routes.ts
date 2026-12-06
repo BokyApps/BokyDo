@@ -4,7 +4,7 @@ import { audit } from '../audit.js';
 import { RateLimiter } from '../auth/rate-limiter.js';
 import type { Database } from '../db/client.js';
 import { EmailNotConfiguredError, type Mailer } from '../email/mailer.js';
-import { requireSession } from '../http/access.js';
+import { requireRecentAuth, requireSession } from '../http/access.js';
 import { parseBody } from '../http/validation.js';
 import type { SettingsService } from '../settings/settings-service.js';
 
@@ -24,15 +24,32 @@ export function registerAdminSettingsRoutes(
 
   app.get('/api/v1/admin/settings', { config }, async () => settings.toPublic());
 
-  app.patch('/api/v1/admin/settings', { config }, async (req, reply) => {
-    const patch = parseBody(settingsPatchSchema, req.body, reply);
-    if (!patch) return;
-    const changed = await settings.update(patch, {
-      userId: requireSession(req).user.id,
-      ip: req.ip,
-    });
-    return { changed, settings: settings.toPublic() };
-  });
+  app.patch(
+    '/api/v1/admin/settings',
+    {
+      config: {
+        access: 'admin',
+        setup: 'always',
+        rateLimit: {
+          max: 30,
+          timeWindow: 60_000,
+          keyGenerator: (req) => req.session?.user.id ?? req.ip,
+        },
+      },
+    },
+    async (req, reply) => {
+      const patch = parseBody(settingsPatchSchema, req.body, reply);
+      if (!patch) return;
+      if ('updates.updaterUrl' in patch || 'updates.updaterToken' in patch) {
+        if (!requireRecentAuth(req, reply)) return;
+      }
+      const changed = await settings.update(patch, {
+        userId: requireSession(req).user.id,
+        ip: req.ip,
+      });
+      return { changed, settings: settings.toPublic() };
+    },
+  );
 
   app.post('/api/v1/admin/email/test', { config }, async (req, reply) => {
     const body = parseBody(testEmailRequestSchema, req.body, reply);

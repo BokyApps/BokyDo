@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { privateAllowlistEntrySchema } from './ip.js';
 import { timeZoneSchema } from './preferences.js';
 import { pushHostEntrySchema } from './push.js';
+import { updateChannelSchema, updaterUrlSchema } from './updates.js';
 
 /**
  * Normalise an instance public URL to its origin. Sub-path hosting is not supported (cookies,
@@ -200,6 +201,21 @@ export const settingDefinitions = {
     default: [],
     secret: false,
   },
+
+  /** Periodically check upstream GitHub Release + GHCR manifest readiness. */
+  'updates.autoCheck': { schema: z.boolean(), default: true, secret: false },
+  /** Release channel (`stable` = signed/published GitHub releases + GHCR, `edge` = main image). */
+  'updates.channel': { schema: updateChannelSchema, default: 'stable', secret: false },
+  /** Optional first-party updater webhook/agent endpoint for one-click server upgrades. */
+  'updates.updaterUrl': { schema: updaterUrlSchema, default: null, secret: false },
+  /** Bearer token for authenticating to the external updater agent (encrypted at rest). */
+  'updates.updaterToken': {
+    schema: z.string().min(16, 'Use at least 16 characters').max(512).nullable(),
+    default: null,
+    secret: true,
+  },
+  /** Automatically create an encrypted backup (when passphrase is set) before triggering update. */
+  'updates.backupBeforeUpdate': { schema: z.boolean(), default: true, secret: false },
 } as const satisfies Record<string, { schema: z.ZodType; default: unknown; secret: boolean }>;
 
 export type SettingKey = keyof typeof settingDefinitions;

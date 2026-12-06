@@ -1,5 +1,6 @@
 import path from 'node:path';
 import cookie from '@fastify/cookie';
+import rateLimit from '@fastify/rate-limit';
 import { type Health, type InstanceStatus } from '@bokydo/shared';
 import { count } from 'drizzle-orm';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
@@ -55,6 +56,8 @@ import { TodoistImporter } from './import/todoist-import.js';
 import { runDueReminders } from './reminders/reminders.js';
 import { registerWebhookRoutes } from './webhooks/routes.js';
 import { Webhooks } from './webhooks/webhooks.js';
+import { registerUpdateRoutes } from './updates/routes.js';
+import { scheduledUpdateCheck, UpdateService, type UpdateConfig } from './updates/service.js';
 import { VERSION } from './version.js';
 
 export interface AppDeps {
@@ -80,6 +83,10 @@ export interface AppDeps {
   importNow?: () => Date;
   /** Tests only: a small per-user note-file quota instead of the 1 GiB default. */
   noteUploadQuota?: NoteUploadQuota;
+  /** Tests only: upstream release/registry & updater HTTP transport override. */
+  updateFetch?: OutboundFetch;
+  /** Tests only: self-update runtime metadata override. */
+  updateConfig?: UpdateConfig;
 }
 
 export interface AppServices {
@@ -95,6 +102,8 @@ export interface AppServices {
   delivery: Delivery;
   apiTokens: ApiTokenStore;
   backups: BackupService;
+  /** Server self-update checker & external updater dispatcher. */
+  updates: UpdateService;
   /** Outgoing webhook deliveries (the `webhooks` background job drives enqueue + dispatch). */
   webhooks: Webhooks;
   /** Imports from Todoist (W11a). */
@@ -137,6 +146,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     secretsDir: deps.secretsDir ?? path.join(deps.dataDir, 'secrets'),
     onMissingFile: (kind, id) =>
       app.log.warn({ kind, fileId: id }, 'backup skipped a file whose bytes are missing'),
+  });
+  const updates = await UpdateService.load({
+    db,
+    settings,
+    backups,
+    log: app.log,
+    ...(deps.resolver ? { resolver: deps.resolver } : {}),
+    ...(deps.updateFetch ? { updateFetch: deps.updateFetch } : {}),
+    ...(deps.updateConfig ? { config: deps.updateConfig } : {}),
   });
   let lastOAuthPurge = 0;
   const sync = new SyncService(
@@ -189,6 +207,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     },
     { name: 'digests', run: (now) => delivery.digests(now) },
     { name: 'backups', run: scheduledBackups({ settings, backups, db, log: app.log }) },
+    { name: 'updates', run: scheduledUpdateCheck({ settings, updates, log: app.log }) },
     {
       name: 'oauth-housekeeping',
       run: async (now) => {
@@ -241,6 +260,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     delivery,
     apiTokens,
     backups,
+    updates,
     webhooks,
     importer,
   };
@@ -262,6 +282,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(cookie);
   await registerSecurityHeaders(app, settings);
   registerAccessControl(app, { settings, sessions, tokens: apiTokens });
+  await app.register(rateLimit, {
+    global: false,
+    hook: 'preHandler',
+    errorResponseBuilder: () => ({ statusCode: 429, error: 'too_many_requests' }),
+  });
 
   // Liveness: process is up. Readiness: database reachable.
   app.get('/healthz', async (): Promise<Health> => ({ status: 'ok' }));
@@ -355,6 +380,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     backups,
     onRestored: deps.onRestored ?? (() => setTimeout(() => process.exit(0), 200)),
   });
+  registerUpdateRoutes(app, { updates });
   registerAccountDataRoutes(app, {
     db,
     sync,

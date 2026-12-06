@@ -65,6 +65,10 @@ const EXPECTED: Record<string, `${Access}/${SetupPhase}`> = {
   'DELETE /api/v1/admin/backups/:name': 'admin/always',
   'POST /api/v1/admin/backups/upload': 'admin/always',
   'POST /api/v1/admin/backups/:name/restore': 'admin/always',
+  'GET /api/v1/admin/updates': 'admin/after',
+  'POST /api/v1/admin/updates/check': 'admin/after',
+  'POST /api/v1/admin/updates/dismiss': 'admin/after',
+  'POST /api/v1/admin/updates/apply': 'admin/after',
   // OAuth consent, authorized apps, personal access tokens
   'POST /api/v1/oauth/request': 'user/after',
   'POST /api/v1/oauth/request/decision': 'user/after',
