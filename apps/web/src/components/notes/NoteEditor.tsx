@@ -1,7 +1,20 @@
 import { getSchema, type Editor, type JSONContent } from '@tiptap/core';
+import Blockquote from '@tiptap/extension-blockquote';
+import Bold from '@tiptap/extension-bold';
+import Code from '@tiptap/extension-code';
+import CodeBlock from '@tiptap/extension-code-block';
+import Document from '@tiptap/extension-document';
+import HardBreak from '@tiptap/extension-hard-break';
+import Heading from '@tiptap/extension-heading';
+import HorizontalRule from '@tiptap/extension-horizontal-rule';
+import Italic from '@tiptap/extension-italic';
+import { BulletList, ListItem, ListKeymap, OrderedList } from '@tiptap/extension-list';
+import Paragraph from '@tiptap/extension-paragraph';
+import Strike from '@tiptap/extension-strike';
 import TaskItem from '@tiptap/extension-task-item';
 import TaskList from '@tiptap/extension-task-list';
-import StarterKit from '@tiptap/starter-kit';
+import Text from '@tiptap/extension-text';
+import { Dropcursor, Gapcursor, UndoRedo } from '@tiptap/extensions';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { closeHistory } from '@tiptap/pm/history';
 import { DOMSerializer, type Fragment, type Slice } from '@tiptap/pm/model';
@@ -104,15 +117,29 @@ function toCallbacks(props: NoteEditorProps): NoteCallbacks {
 }
 
 export function buildExtensions() {
+  // Explicit extension imports avoid bundling unused StarterKit helpers (Link, Underline,
+  // TrailingNode) — strict URL handling is done by SafeLink, and TrailingNode would inject an
+  // empty paragraph that breaks markdown round-trips.
   return [
-    StarterKit.configure({
-      // Strict URL handling is done by our own SafeLink mark; disable the stock ones and the
-      // trailing-node helper (which would inject an empty paragraph that breaks round-trips).
-      link: false,
-      underline: false,
-      trailingNode: false,
-      heading: { levels: [1, 2, 3, 4, 5, 6] },
-    }),
+    Document,
+    Paragraph,
+    Text,
+    HardBreak,
+    Heading.configure({ levels: [1, 2, 3, 4, 5, 6] }),
+    Blockquote,
+    BulletList,
+    OrderedList,
+    ListItem,
+    ListKeymap,
+    CodeBlock,
+    HorizontalRule,
+    Bold,
+    Italic,
+    Strike,
+    Code,
+    Dropcursor,
+    Gapcursor,
+    UndoRedo,
     ...safeTableExtensions,
     TaskList,
     TaskItem.configure({ nested: true }),

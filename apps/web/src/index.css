@@ -801,3 +801,96 @@ span.bk-media-sized > img.bk-note-image {
 .ProseMirror[contenteditable='false'] .bk-media-handle {
   display: none;
 }
+
+/* Spatial 2D notes canvas: GPU-accelerated pan/zoom stage, edges and floating cards. -------- */
+.bk-spatial-canvas {
+  position: relative;
+  height: min(72vh, 46rem);
+  min-height: 28rem;
+  overflow: hidden;
+  border: 1px solid var(--bk-border);
+  border-radius: 0.9rem;
+  background-color: var(--bk-bg);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--bk-muted) 35%, transparent) 1px,
+    transparent 1.2px
+  );
+  background-size: 22px 22px;
+  touch-action: none;
+  user-select: none;
+}
+.bk-spatial-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.bk-spatial-edges {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.bk-spatial-edge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--bk-muted) 55%, transparent);
+  stroke-width: 1.75;
+}
+.bk-spatial-edge-task {
+  fill: none;
+  stroke: color-mix(in srgb, var(--bk-accent) 60%, transparent);
+  stroke-width: 1.75;
+  stroke-dasharray: 5 4;
+}
+.bk-spatial-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
+  pointer-events: auto;
+  user-select: text;
+}
+.bk-spatial-card-active {
+  z-index: 15;
+  border-color: var(--bk-accent);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.22);
+}
+.bk-spatial-task-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  pointer-events: auto;
+  border: 1px solid color-mix(in srgb, var(--bk-accent) 45%, var(--bk-border));
+  border-radius: 0.65rem;
+  background: var(--bk-surface-alt);
+  box-shadow: 0 2px 5px rgb(0 0 0 / 0.1);
+  padding: 0.5rem 0.65rem;
+  user-select: text;
+}
+.bk-spatial-task-card:focus-visible {
+  outline: 2px solid var(--bk-accent);
+  outline-offset: 1px;
+}
+.bk-spatial-toolbar {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  z-index: 25;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem;
+  border: 1px solid var(--bk-border);
+  border-radius: 0.65rem;
+  background: color-mix(in srgb, var(--bk-surface) 92%, transparent);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.14);
+  backdrop-filter: blur(6px);
+}

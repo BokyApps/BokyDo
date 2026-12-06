@@ -1382,4 +1382,84 @@ describe.skipIf(!TEST_DATABASE_URL)('notes API', () => {
     expect((await createNote(alice, { title: 't'.repeat(201) })).status).toBe(400);
     expect((await createNote(alice, { title: 't'.repeat(200) })).status).toBe(201);
   });
+
+  it('returns active note graph edges and visible linked tasks only', async () => {
+    const alice = await person('alice');
+    const bob = await person('bob');
+    const aliceProject = newId();
+    const bobProject = newId();
+    const aliceTask = newId();
+    const bobTask = newId();
+    await alice.sync.ok(
+      cmd('project_add', { id: aliceProject, name: 'Alice Project' }),
+      cmd('task_add', { id: aliceTask, projectId: aliceProject, content: 'Visible task' }),
+    );
+    await bob.sync.ok(
+      cmd('project_add', { id: bobProject, name: 'Bob Project' }),
+      cmd('task_add', { id: bobTask, projectId: bobProject, content: 'Secret task' }),
+    );
+
+    const target = await createNote(alice, { title: 'Target' });
+    const targetId = target.note.id as string;
+    const archived = await createNote(alice, { title: 'Archived' });
+    const archivedId = archived.note.id as string;
+    await alice.http.patch(`/api/v1/notes/${archivedId}`, { state: 'archived' });
+    const trashed = await createNote(alice, { title: 'Trashed' });
+    const trashedId = trashed.note.id as string;
+    await alice.http.patch(`/api/v1/notes/${trashedId}`, { trashed: true });
+
+    const source = await createNote(alice, {
+      title: 'Source',
+      body: `[target](bokydo:note/${targetId}) [arch](bokydo:note/${archivedId}) [trash](bokydo:note/${trashedId}) [mine](bokydo:task/${aliceTask}) [bobs](bokydo:task/${bobTask})`,
+    });
+    const sourceId = source.note.id as string;
+
+    const full = await alice.http.get('/api/v1/notes/graph');
+    expect(full.statusCode).toBe(200);
+    expect(full.json()).toMatchObject({
+      truncated: false,
+      noteLinks: [{ fromNoteId: sourceId, toNoteId: targetId }],
+      tasks: [
+        { id: aliceTask, content: 'Visible task', projectId: aliceProject, completed: false },
+      ],
+      taskLinks: [{ noteId: sourceId, taskId: aliceTask, sources: ['body'] }],
+    });
+    const ids = (full.json().notes as { id: string }[]).map((n) => n.id);
+    expect(ids.sort()).toEqual([sourceId, targetId].sort());
+
+    const notesOnlyPat = await t.app.services.apiTokens.createPat(alice.id, {
+      name: 'notes-only-graph',
+      scopes: ['notes:read'],
+      expiresInDays: 1,
+    });
+    const restricted = await bearer(notesOnlyPat.token).get('/api/v1/notes/graph');
+    expect(restricted.statusCode).toBe(200);
+    expect(restricted.json()).toMatchObject({
+      noteLinks: [{ fromNoteId: sourceId, toNoteId: targetId }],
+      tasks: [],
+      taskLinks: [],
+      truncated: false,
+    });
+
+    const bothPat = await t.app.services.apiTokens.createPat(alice.id, {
+      name: 'notes-tasks-graph',
+      scopes: ['notes:read', 'tasks:read'],
+      expiresInDays: 1,
+    });
+    const permitted = await bearer(bothPat.token).get('/api/v1/notes/graph');
+    expect(permitted.statusCode).toBe(200);
+    expect(permitted.json().tasks).toHaveLength(1);
+    expect(permitted.json().taskLinks).toHaveLength(1);
+
+    // Unrelated user gets empty graph.
+    const bobRes = await bob.http.get('/api/v1/notes/graph');
+    expect(bobRes.statusCode).toBe(200);
+    expect(bobRes.json()).toEqual({
+      notes: [],
+      noteLinks: [],
+      tasks: [],
+      taskLinks: [],
+      truncated: false,
+    });
+  });
 });

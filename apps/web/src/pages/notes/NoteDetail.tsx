@@ -326,6 +326,7 @@ function NoteDetailInner({
             await acknowledgePendingCensor(note.id, saved.note.body);
             void client.invalidateQueries({ queryKey: notesKeys.lists() });
             void client.invalidateQueries({ queryKey: notesKeys.tags() });
+            void client.invalidateQueries({ queryKey: notesKeys.graph() });
             return saved.note.updatedAt;
           },
           onStatus: setStatus,
@@ -368,6 +369,7 @@ function NoteDetailInner({
       await acknowledgePendingCensor(note.id, saved.note.body);
       void client.invalidateQueries({ queryKey: notesKeys.lists() });
       void client.invalidateQueries({ queryKey: notesKeys.tags() });
+      void client.invalidateQueries({ queryKey: notesKeys.graph() });
       return saved.note.updatedAt;
     });
   }, [autosave, client, note, userId]);

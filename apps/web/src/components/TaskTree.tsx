@@ -22,13 +22,22 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTaskActions } from '../lib/actions.js';
 import { useSyncState } from '../lib/sync.js';
 import { announcementsFor, taskName } from '../lib/dnd-announcements.js';
 import { between } from '../lib/task-moves.js';
+import { useVirtualList } from '../lib/useVirtualList.js';
 import { byOrder, childrenOf } from '../lib/views.js';
-import { TaskItem } from './TaskItem.js';
+import { FocusRowContext, TaskItem } from './TaskItem.js';
 
 interface Container {
   projectId: string;
@@ -315,42 +324,108 @@ export function SortableTaskList({
   footer?: ReactNode;
 }) {
   const registry = useContext(Registry);
-  const { dragging, readOnly, overKey } = useContext(DropFeedback);
+  const { activeId, dragging, readOnly, overKey } = useContext(DropFeedback);
   const ids = tasks.map((t) => t.id).join(',');
   useLayoutEffect(() => {
     registry?.set(id, { projectId, sectionId, parentId, ids: ids ? ids.split(',') : [] });
     return () => void registry?.delete(id);
   }, [registry, id, projectId, sectionId, parentId, ids]);
   const { setNodeRef, isOver } = useDroppable({ id, disabled: readOnly });
+  const topLevel = depth === 0 && parentId === null;
+  const activeIndex = activeId ? tasks.findIndex((t) => t.id === activeId) : -1;
+  const forceIndices = useMemo(
+    () => (activeIndex >= 0 ? new Set([activeIndex]) : undefined),
+    [activeIndex],
+  );
+  const { virtualized, indices, topPad, bottomPad, setListElement, measureElement, scrollToIndex } =
+    useVirtualList({
+      count: tasks.length,
+      threshold: topLevel ? 80 : Number.POSITIVE_INFINITY,
+      ...(forceIndices ? { forceIndices } : {}),
+    });
+  const setUlElement = useCallback(
+    (el: HTMLUListElement | null) => {
+      setNodeRef(el);
+      setListElement(el);
+    },
+    [setListElement, setNodeRef],
+  );
+  const focusRow = useMemo(
+    () => ({
+      focusTaskById: (taskId: string) => {
+        const idx = tasks.findIndex((t) => t.id === taskId);
+        if (idx >= 0) scrollToIndex(idx);
+        const focusTarget = () =>
+          [...document.querySelectorAll<HTMLElement>('[data-task-row]')]
+            .find((el) => el.dataset.taskId === taskId)
+            ?.focus();
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(focusTarget);
+        } else {
+          focusTarget();
+        }
+      },
+    }),
+    [scrollToIndex, tasks],
+  );
   return (
-    <SortableContext id={id} items={tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
-      <ul
-        ref={setNodeRef}
-        className={`min-h-2 rounded transition-colors ${tasks.length === 0 ? `min-h-12 border border-dashed ${dragging ? 'border-line/80' : 'border-transparent'}` : ''} ${isOver && overKey === id ? 'border-accent bg-accent/10 ring-1 ring-accent/40' : ''}`}
+    <FocusRowContext.Provider value={focusRow}>
+      <SortableContext
+        id={id}
+        items={tasks.map((t) => t.id)}
+        strategy={verticalListSortingStrategy}
       >
-        {tasks.map((t) => (
-          <SortableTask key={t.id} task={t} depth={depth} orderedIds={orderedIds} />
-        ))}
-      </ul>
-      {footer}
-    </SortableContext>
+        <ul
+          ref={setUlElement}
+          style={virtualized ? { paddingTop: topPad, paddingBottom: bottomPad } : undefined}
+          className={`min-h-2 overflow-visible rounded transition-colors ${tasks.length === 0 ? `min-h-12 border border-dashed ${dragging ? 'border-line/80' : 'border-transparent'}` : ''} ${isOver && overKey === id ? 'border-accent bg-accent/10 ring-1 ring-accent/40' : ''}`}
+        >
+          {indices.map((idx) => {
+            const task = tasks[idx];
+            if (!task) return null;
+            return (
+              <SortableTask
+                key={task.id}
+                task={task}
+                index={idx}
+                depth={depth}
+                orderedIds={orderedIds}
+                measureRow={virtualized ? measureElement : undefined}
+              />
+            );
+          })}
+        </ul>
+        {footer}
+      </SortableContext>
+    </FocusRowContext.Provider>
   );
 }
 
 function SortableTask({
   task,
+  index,
   depth,
   orderedIds,
+  measureRow,
 }: {
   task: Task;
+  index: number;
   depth: number;
   orderedIds: string[];
+  measureRow?: ((index: number, el: HTMLElement | null) => void) | undefined;
 }) {
   const state = useSyncState();
   const { isCollapsed, toggle, showCompleted } = useContext(Collapsed);
   const { activeId, edge, overId, readOnly } = useContext(DropFeedback);
   const { attributes, listeners, setNodeRef, transform, transition, isDragging, isOver } =
     useSortable({ id: task.id, data: { task }, disabled: readOnly });
+  const mergedItemNode = useCallback(
+    (el: HTMLLIElement | null) => {
+      setNodeRef(el);
+      measureRow?.(index, el);
+    },
+    [index, measureRow, setNodeRef],
+  );
   const highlighted = isOver && overId === task.id && activeId !== task.id;
   const kids = childrenOf(state, task.id).filter((k) => showCompleted || !k.isCompleted);
   const collapsed = isCollapsed(task.id);
@@ -362,7 +437,7 @@ function SortableTask({
       {...(!readOnly ? { dragHandle: { attributes, listeners } } : {})}
       reorderable={!readOnly}
       listItem={{
-        ref: setNodeRef,
+        ref: mergedItemNode,
         style: { transform: CSS.Translate.toString(transform), transition },
         className: [
           isDragging ? 'relative z-10 opacity-25' : '',
@@ -445,6 +520,33 @@ function TaskDragPreview({ task, width }: { task: Task; width?: number | undefin
   );
 }
 
+function MeasuredPlainTask({
+  task,
+  index,
+  orderedIds,
+  showProject,
+  measureElement,
+}: {
+  task: Task;
+  index: number;
+  orderedIds: string[];
+  showProject: boolean;
+  measureElement: (index: number, el: HTMLElement | null) => void;
+}) {
+  const rowRef = useCallback(
+    (el: HTMLLIElement | null) => measureElement(index, el),
+    [index, measureElement],
+  );
+  return (
+    <TaskItem
+      task={task}
+      orderedIds={orderedIds}
+      showProject={showProject}
+      listItem={{ ref: rowRef }}
+    />
+  );
+}
+
 /** Read-only-order list (Today, labels, search): no drag, optional project names. */
 export function PlainTaskList({
   tasks,
@@ -453,12 +555,51 @@ export function PlainTaskList({
   tasks: Task[];
   showProject?: boolean;
 }) {
-  const ids = tasks.map((t) => t.id);
+  const ids = useMemo(() => tasks.map((t) => t.id), [tasks]);
+  const { virtualized, indices, topPad, bottomPad, setListElement, measureElement, scrollToIndex } =
+    useVirtualList({ count: tasks.length, threshold: 80 });
+  const focusRow = useMemo(
+    () => ({
+      focusTaskById: (taskId: string) => {
+        const idx = tasks.findIndex((t) => t.id === taskId);
+        if (idx >= 0) scrollToIndex(idx);
+        const focusTarget = () =>
+          [...document.querySelectorAll<HTMLElement>('[data-task-row]')]
+            .find((el) => el.dataset.taskId === taskId)
+            ?.focus();
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(focusTarget);
+        } else {
+          focusTarget();
+        }
+      },
+    }),
+    [scrollToIndex, tasks],
+  );
   return (
-    <ul>
-      {tasks.map((t) => (
-        <TaskItem key={t.id} task={t} orderedIds={ids} showProject={showProject} />
-      ))}
-    </ul>
+    <FocusRowContext.Provider value={focusRow}>
+      <ul
+        ref={setListElement}
+        className="overflow-visible"
+        style={virtualized ? { paddingTop: topPad, paddingBottom: bottomPad } : undefined}
+      >
+        {indices.map((idx) => {
+          const t = tasks[idx];
+          if (!t) return null;
+          return virtualized ? (
+            <MeasuredPlainTask
+              key={t.id}
+              task={t}
+              index={idx}
+              orderedIds={ids}
+              showProject={showProject}
+              measureElement={measureElement}
+            />
+          ) : (
+            <TaskItem key={t.id} task={t} orderedIds={ids} showProject={showProject} />
+          );
+        })}
+      </ul>
+    </FocusRowContext.Provider>
   );
 }

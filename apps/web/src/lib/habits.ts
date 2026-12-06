@@ -22,6 +22,16 @@ const pathFor = (id: string) => `/api/v1/habits/${encodeURIComponent(id)}`;
 let nextSeq = Date.now();
 const takeSeq = () => ++nextSeq;
 
+let queueLock: Promise<unknown> = Promise.resolve();
+function withHabitQueueLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = queueLock.then(fn, fn);
+  queueLock = next.catch(() => undefined);
+  return next;
+}
+
+let flushInFlight: Promise<void> | null = null;
+let inFlightHabitSeq: number | null = null;
+
 // ---------------------------------------------------------------------------------------------
 // Reactive pending-sync counter
 // ---------------------------------------------------------------------------------------------
@@ -33,6 +43,12 @@ function setPendingCount(count: number): void {
   if (pendingCount === count) return;
   pendingCount = count;
   for (const listener of pendingListeners) listener();
+}
+
+export function resetOfflineHabitsState(): void {
+  inFlightHabitSeq = null;
+  flushInFlight = null;
+  setPendingCount(0);
 }
 
 function subscribePending(listener: () => void): () => void {
@@ -373,17 +389,26 @@ async function enqueueHabitOp(
   today: string,
   weekStart: Preferences['weekStart'],
 ): Promise<void> {
-  const mutation: StoredHabitMutation = {
-    id: crypto.randomUUID(),
-    userId: uid,
-    seq: takeSeq(),
-    createdAt: new Date().toISOString(),
-    op,
-  };
-  const currentQueue = await readHabitQueue(uid);
-  const updatedQueue = coalesceHabitQueue(currentQueue, mutation);
-  await replaceHabitQueue(uid, updatedQueue);
-  setPendingCount(updatedQueue.length);
+  const updatedQueue = await withHabitQueueLock(async () => {
+    const mutation: StoredHabitMutation = {
+      id: crypto.randomUUID(),
+      userId: uid,
+      seq: takeSeq(),
+      createdAt: new Date().toISOString(),
+      op,
+    };
+    const currentQueue = await readHabitQueue(uid);
+    const inFlightIdx =
+      inFlightHabitSeq === null
+        ? -1
+        : currentQueue.findIndex((item) => item.seq === inFlightHabitSeq);
+    const pinned = inFlightIdx >= 0 ? currentQueue.slice(0, inFlightIdx + 1) : [];
+    const mutable = inFlightIdx >= 0 ? currentQueue.slice(inFlightIdx + 1) : currentQueue;
+    const nextQueue = [...pinned, ...coalesceHabitQueue(mutable, mutation)];
+    await replaceHabitQueue(uid, nextQueue);
+    setPendingCount(nextQueue.length);
+    return nextQueue;
+  });
 
   const baseline = (await readOfflineHabits(uid)) ??
     queryClient.getQueryData<HabitsResponse>(habitsQueryKey) ?? { today, habits: [] };
@@ -513,8 +538,6 @@ export async function checkInHabitOffline(
   }
 }
 
-let flushInFlight: Promise<void> | null = null;
-
 /** Flush pending offline habit mutations FIFO, obtaining a CSRF token after cold boot first. */
 export async function flushHabitQueue(
   userId: string | null | undefined,
@@ -525,9 +548,9 @@ export async function flushHabitQueue(
   if (!offlineEnabled() || !uid || !isOnline()) return;
 
   flushInFlight = (async () => {
-    const queue = await readHabitQueue(uid);
-    setPendingCount(queue.length);
-    if (queue.length === 0) return;
+    const initialQueue = await withHabitQueueLock(() => readHabitQueue(uid));
+    setPendingCount(initialQueue.length);
+    if (initialQueue.length === 0) return;
 
     try {
       await ensureCsrf();
@@ -535,12 +558,24 @@ export async function flushHabitQueue(
       return;
     }
 
-    const remaining = [...queue];
+    const dropSeq = (seq: number) =>
+      withHabitQueueLock(async () => {
+        const latest = await readHabitQueue(uid);
+        const nextQueue = latest.filter((item) => item.seq !== seq);
+        await replaceHabitQueue(uid, nextQueue);
+        setPendingCount(nextQueue.length);
+      });
+
     let flushedAny = false;
 
-    while (remaining.length > 0) {
-      const next = remaining[0];
+    while (true) {
+      const liveQueue = await withHabitQueueLock(() => readHabitQueue(uid));
+      setPendingCount(liveQueue.length);
+      const next = liveQueue[0];
       if (!next) break;
+
+      inFlightHabitSeq = next.seq;
+      let shouldBreak = false;
       try {
         if (next.op.kind === 'create') {
           await api<{ habit: HabitSummary }>('POST', '/api/v1/habits', next.op.input);
@@ -555,10 +590,8 @@ export async function flushHabitQueue(
             { completed: next.op.completed },
           );
         }
-        remaining.shift();
         flushedAny = true;
-        await replaceHabitQueue(uid, remaining);
-        setPendingCount(remaining.length);
+        await dropSeq(next.seq);
       } catch (err) {
         if (err instanceof ApiError) {
           if (
@@ -566,30 +599,29 @@ export async function flushHabitQueue(
             err.status === 404
           ) {
             // Create already committed under idempotency key, or habit deleted elsewhere -> drop op.
-            remaining.shift();
             flushedAny = true;
-            await replaceHabitQueue(uid, remaining);
-            setPendingCount(remaining.length);
-            continue;
+            await dropSeq(next.seq);
+          } else if (err.status === 401 || err.status >= 500) {
+            shouldBreak = true;
+          } else {
+            // Drop malformed 4xx mutation so it doesn't poison subsequent habits forever.
+            await dropSeq(next.seq);
           }
-          if (err.status === 401 || err.status >= 500) {
-            break;
-          }
-          // Drop malformed 4xx mutation so it doesn't poison subsequent habits forever.
-          remaining.shift();
-          await replaceHabitQueue(uid, remaining);
-          setPendingCount(remaining.length);
-          continue;
+        } else {
+          // Network failure: preserve queue cleanly and try again on next reconnect.
+          shouldBreak = true;
         }
-        // Network failure: preserve queue cleanly and try again on next reconnect.
-        break;
+      } finally {
+        inFlightHabitSeq = null;
       }
+      if (shouldBreak) break;
     }
 
     if (flushedAny) {
       void queryClient.invalidateQueries({ queryKey: habitsQueryKey });
     }
   })().finally(() => {
+    inFlightHabitSeq = null;
     flushInFlight = null;
   });
 

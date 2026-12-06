@@ -603,3 +603,33 @@ function youtube(id: string): Embed {
     openUrl: `https://www.youtube.com/watch?v=${id}`,
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Spatial canvas graph payload (GET /api/v1/notes/graph)
+// ---------------------------------------------------------------------------------------------
+
+export interface NoteGraphNoteEdge {
+  fromNoteId: string;
+  toNoteId: string;
+}
+
+export interface NoteGraphTaskNode {
+  id: string;
+  content: string;
+  projectId: string;
+  completed: boolean;
+}
+
+export interface NoteGraphTaskEdge {
+  noteId: string;
+  taskId: string;
+  sources: NoteTaskLinkSource[];
+}
+
+export interface NoteGraphResponse {
+  notes: NoteSummary[];
+  noteLinks: NoteGraphNoteEdge[];
+  tasks: NoteGraphTaskNode[];
+  taskLinks: NoteGraphTaskEdge[];
+  truncated: boolean;
+}

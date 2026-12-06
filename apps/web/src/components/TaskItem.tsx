@@ -2,6 +2,8 @@ import { Avatar } from './Sharing.js';
 import type { Task } from '@bokydo/shared';
 import type { DraggableAttributes, DraggableSyntheticListeners } from '@dnd-kit/core';
 import {
+  createContext,
+  useContext,
   useId,
   type CSSProperties,
   type KeyboardEvent,
@@ -79,6 +81,10 @@ export function TaskCheckbox({ task, onToggle }: { task: Task; onToggle: () => v
   );
 }
 
+export const FocusRowContext = createContext<{ focusTaskById: (taskId: string) => void } | null>(
+  null,
+);
+
 export interface TaskItemProps {
   task: Task;
   orderedIds: string[];
@@ -119,6 +125,7 @@ export function TaskItem({
   const today = todayIn(useTimeZone());
   const actions = useTaskActions();
   const ui = useTaskUI();
+  const focusRow = useContext(FocusRowContext);
   const progress = subtaskProgress(state, task.id);
   const project = state.projects.get(task.projectId);
   const section = task.sectionId ? state.sections.get(task.sectionId) : undefined;
@@ -149,7 +156,18 @@ export function TaskItem({
     if (!prefs.keyboardShortcuts && e.key.length === 1) return;
     const rows = [...document.querySelectorAll<HTMLElement>('[data-task-row]')];
     const i = rows.indexOf(e.currentTarget);
-    const move = (d: number) => rows[i + d]?.focus();
+    const move = (d: number) => {
+      const target = rows[i + d];
+      if (target) {
+        target.focus();
+        return;
+      }
+      if (focusRow) {
+        const idx = orderedIds.indexOf(task.id);
+        const nextId = idx >= 0 ? orderedIds[idx + d] : undefined;
+        if (nextId) focusRow.focusTaskById(nextId);
+      }
+    };
     switch (e.key) {
       case 'ArrowDown':
       case 'j':
@@ -194,6 +212,7 @@ export function TaskItem({
     >
       <div
         data-task-row
+        data-task-id={task.id}
         tabIndex={0}
         role="group"
         aria-labelledby={`${uid}-title`}

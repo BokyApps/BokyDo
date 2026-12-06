@@ -1,6 +1,7 @@
 import type {
   Note,
   NoteCreateRequest,
+  NoteGraphResponse,
   NoteListResponse,
   NotePatch,
   NoteSummary,
@@ -15,6 +16,7 @@ import {
   createNote,
   deleteNote,
   fetchNote,
+  fetchNoteGraph,
   fetchNotePage,
   isNoteGoneError,
   isStaleRevisionError,
@@ -53,6 +55,16 @@ export interface OfflineNoteConflict {
 let nextSeq = Date.now();
 const takeSeq = () => ++nextSeq;
 
+let queueLock: Promise<unknown> = Promise.resolve();
+function withNoteQueueLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = queueLock.then(fn, fn);
+  queueLock = next.catch(() => undefined);
+  return next;
+}
+
+let flushInFlight: Promise<void> | null = null;
+let inFlightNoteSeq: number | null = null;
+
 // ---------------------------------------------------------------------------------------------
 // Reactive pending-sync note IDs & flush conflict store
 // ---------------------------------------------------------------------------------------------
@@ -63,6 +75,14 @@ const listeners = new Set<() => void>();
 
 function notify(): void {
   for (const listener of listeners) listener();
+}
+
+export function resetOfflineNotesState(): void {
+  pendingIds = new Set<string>();
+  conflicts = new Map<string, OfflineNoteConflict>();
+  inFlightNoteSeq = null;
+  flushInFlight = null;
+  notify();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -597,6 +617,95 @@ export const noteTagsQueryOffline = (userId?: string | null) =>
     },
   });
 
+export const noteGraphQueryOffline = (userId?: string | null) =>
+  queryOptions({
+    queryKey: notesKeys.graph(),
+    networkMode: 'always',
+    queryFn: async (): Promise<NoteGraphResponse> => {
+      const uid = resolveUserId(userId);
+      const enabled = offlineEnabled() && Boolean(uid);
+      const queue = enabled && uid ? await readNoteQueue(uid) : [];
+      setQueuePending(queue);
+
+      const overlayNotes = async (notes: NoteSummary[]): Promise<NoteSummary[]> => {
+        if (!uid || queue.length === 0) return notes;
+        const allDetails = await readAllOfflineNotes(uid);
+        const detailMap = new Map(allDetails.map((n) => [n.id, n]));
+        return applyNoteQueueToSummaries(notes, detailMap, queue, {
+          q: '',
+          tag: null,
+          state: 'active',
+        });
+      };
+
+      const buildOffline = async (): Promise<NoteGraphResponse> => {
+        if (!uid) {
+          return { notes: [], noteLinks: [], tasks: [], taskLinks: [], truncated: false };
+        }
+        const [cachedGraph, cachedList, allDetails] = await Promise.all([
+          readNoteListCache<NoteGraphResponse>(uid, 'graph'),
+          readNoteListCache<NoteListResponse>(
+            uid,
+            listBucket({ q: '', tag: null, state: 'active' }),
+          ),
+          readAllOfflineNotes(uid),
+        ]);
+        const detailMap = new Map(allDetails.map((n) => [n.id, n]));
+        const baseNotes = cachedGraph?.notes ?? cachedList?.notes ?? allDetails.map(toSummary);
+        const notes = applyNoteQueueToSummaries(baseNotes, detailMap, queue, {
+          q: '',
+          tag: null,
+          state: 'active',
+        });
+        const visibleIds = new Set(notes.map((n) => n.id));
+        const noteLinks = (cachedGraph?.noteLinks ?? []).filter(
+          (edge) => visibleIds.has(edge.fromNoteId) && visibleIds.has(edge.toNoteId),
+        );
+        const taskLinks = (cachedGraph?.taskLinks ?? []).filter((edge) =>
+          visibleIds.has(edge.noteId),
+        );
+        const visibleTaskIds = new Set(taskLinks.map((edge) => edge.taskId));
+        const tasks = (cachedGraph?.tasks ?? []).filter((task) => visibleTaskIds.has(task.id));
+        return {
+          notes,
+          noteLinks,
+          tasks,
+          taskLinks,
+          truncated: cachedGraph?.truncated ?? false,
+        };
+      };
+
+      if (enabled && !isOnline()) return buildOffline();
+
+      try {
+        const res = await fetchNoteGraph();
+        if (enabled && uid) {
+          await writeNoteListCache(uid, 'graph', res);
+        }
+        if (queue.length > 0 && uid) {
+          const notes = await overlayNotes(res.notes);
+          const visibleIds = new Set(notes.map((n) => n.id));
+          const noteLinks = res.noteLinks.filter(
+            (e) => visibleIds.has(e.fromNoteId) && visibleIds.has(e.toNoteId),
+          );
+          const taskLinks = res.taskLinks.filter((e) => visibleIds.has(e.noteId));
+          const visibleTaskIds = new Set(taskLinks.map((e) => e.taskId));
+          return {
+            ...res,
+            notes,
+            noteLinks,
+            taskLinks,
+            tasks: res.tasks.filter((t) => visibleTaskIds.has(t.id)),
+          };
+        }
+        return res;
+      } catch (err) {
+        if (enabled && isNetworkError(err)) return buildOffline();
+        throw err;
+      }
+    },
+  });
+
 export const taskNotesQueryOffline = (taskId: string, userId?: string | null) =>
   queryOptions({
     queryKey: notesKeys.taskNotes(taskId),
@@ -692,17 +801,26 @@ export async function searchNoteOptionsOffline(
 // ---------------------------------------------------------------------------------------------
 
 async function enqueueNoteOp(uid: string, op: NoteQueueOp): Promise<StoredNoteMutation[]> {
-  const queue = await readNoteQueue(uid);
-  const nextQueue = coalesceNoteQueue(queue, {
-    id: crypto.randomUUID(),
-    userId: uid,
-    seq: takeSeq(),
-    createdAt: new Date().toISOString(),
-    op,
+  return withNoteQueueLock(async () => {
+    const queue = await readNoteQueue(uid);
+    const inFlightIdx =
+      inFlightNoteSeq === null ? -1 : queue.findIndex((item) => item.seq === inFlightNoteSeq);
+    const pinned = inFlightIdx >= 0 ? queue.slice(0, inFlightIdx + 1) : [];
+    const mutable = inFlightIdx >= 0 ? queue.slice(inFlightIdx + 1) : queue;
+    const nextQueue = [
+      ...pinned,
+      ...coalesceNoteQueue(mutable, {
+        id: crypto.randomUUID(),
+        userId: uid,
+        seq: takeSeq(),
+        createdAt: new Date().toISOString(),
+        op,
+      }),
+    ];
+    await replaceNoteQueue(uid, nextQueue);
+    setQueuePending(nextQueue);
+    return nextQueue;
   });
-  await replaceNoteQueue(uid, nextQueue);
-  setQueuePending(nextQueue);
-  return nextQueue;
 }
 
 export async function createNoteOffline(
@@ -865,8 +983,6 @@ export async function unlinkNoteTaskOffline(
   }
 }
 
-let flushInFlight: Promise<void> | null = null;
-
 /** Flush pending offline note mutations FIFO, refreshing CSRF first and halting per-note on 409. */
 export async function flushNoteQueue(
   userId: string | null | undefined,
@@ -877,9 +993,9 @@ export async function flushNoteQueue(
   if (!offlineEnabled() || !uid || !isOnline()) return;
 
   flushInFlight = (async () => {
-    const queue = await readNoteQueue(uid);
-    setQueuePending(queue);
-    if (queue.length === 0) return;
+    const initialQueue = await withNoteQueueLock(() => readNoteQueue(uid));
+    setQueuePending(initialQueue);
+    if (initialQueue.length === 0) return;
 
     try {
       await ensureCsrf();
@@ -887,24 +1003,58 @@ export async function flushNoteQueue(
       return;
     }
 
-    const remaining: StoredNoteMutation[] = [];
     const haltedNotes = new Set<string>(conflicts.keys());
     let flushedAny = false;
 
-    for (let i = 0; i < queue.length; i++) {
-      const next = queue[i];
-      if (!next) continue;
-      const noteId = next.op.noteId;
-      if (haltedNotes.has(noteId)) {
-        remaining.push(next);
-        continue;
-      }
+    const removeSeqAndAdvance = (opts: {
+      seq: number;
+      noteId: string;
+      gone?: boolean;
+      nextUpdatedAt?: string;
+      prevBase?: string;
+    }) =>
+      withNoteQueueLock(async () => {
+        const latest = await readNoteQueue(uid);
+        const remaining = latest
+          .filter((item) => {
+            if (item.seq === opts.seq) return false;
+            if (opts.gone && item.op.noteId === opts.noteId) return false;
+            return true;
+          })
+          .map((item) => {
+            if (
+              opts.nextUpdatedAt !== undefined &&
+              item.op.noteId === opts.noteId &&
+              item.op.kind === 'patch' &&
+              (item.op.baseRevision === undefined ||
+                (opts.prevBase !== undefined && item.op.baseRevision === opts.prevBase))
+            ) {
+              return { ...item, op: { ...item.op, baseRevision: opts.nextUpdatedAt } };
+            }
+            return item;
+          });
+        await replaceNoteQueue(uid, remaining);
+        setQueuePending(remaining);
+      });
 
+    while (true) {
+      const liveQueue = await withNoteQueueLock(() => readNoteQueue(uid));
+      setQueuePending(liveQueue);
+      const next = liveQueue.find((item) => !haltedNotes.has(item.op.noteId));
+      if (!next) break;
+
+      const noteId = next.op.noteId;
+      inFlightNoteSeq = next.seq;
+      let shouldBreak = false;
       try {
+        let nextUpdatedAt: string | undefined;
+        let prevBase: string | undefined;
         if (next.op.kind === 'create') {
           const res = await createNote(next.op.body);
           await writeOfflineNote(uid, res.note);
+          nextUpdatedAt = res.note.updatedAt;
         } else if (next.op.kind === 'patch') {
+          prevBase = next.op.baseRevision;
           const payload: NotePatch = {
             ...next.op.patch,
             ...(next.op.baseRevision !== undefined
@@ -914,6 +1064,7 @@ export async function flushNoteQueue(
           const res = await patchNote(noteId, payload);
           await writeOfflineNote(uid, res.note);
           setConflict(noteId, null);
+          nextUpdatedAt = res.note.updatedAt;
         } else if (next.op.kind === 'delete') {
           await deleteNote(noteId);
           await deleteOfflineNote(uid, noteId);
@@ -924,6 +1075,12 @@ export async function flushNoteQueue(
           await unlinkNoteTask(noteId, next.op.taskId);
         }
         flushedAny = true;
+        await removeSeqAndAdvance({
+          seq: next.seq,
+          noteId,
+          ...(nextUpdatedAt !== undefined ? { nextUpdatedAt } : {}),
+          ...(prevBase !== undefined ? { prevBase } : {}),
+        });
       } catch (err) {
         if (isStaleRevisionError(err) && next.op.kind === 'patch') {
           const body = err instanceof ApiError ? err.body : null;
@@ -936,39 +1093,40 @@ export async function flushNoteQueue(
             serverUpdatedAt,
           });
           haltedNotes.add(noteId);
-          remaining.push(next);
-          continue;
-        }
-        if (next.op.kind === 'create' && err instanceof ApiError && err.code === 'id_conflict') {
+        } else if (
+          next.op.kind === 'create' &&
+          err instanceof ApiError &&
+          err.code === 'id_conflict'
+        ) {
           flushedAny = true;
-          continue;
-        }
-        if (isNoteGoneError(err)) {
-          // Note was deleted elsewhere; drop queued ops for it unless user resolves locally.
+          await removeSeqAndAdvance({ seq: next.seq, noteId });
+        } else if (isNoteGoneError(err)) {
+          // Note was deleted elsewhere; clear all queued ops and cached detail for this noteId.
           haltedNotes.add(noteId);
           await deleteOfflineNote(uid, noteId);
-          continue;
-        }
-        if (err instanceof ApiError && (err.status === 401 || err.status >= 500)) {
-          remaining.push(...queue.slice(i));
-          break;
-        }
-        if (!(err instanceof ApiError)) {
+          setConflict(noteId, null);
+          flushedAny = true;
+          await removeSeqAndAdvance({ seq: next.seq, noteId, gone: true });
+        } else if (err instanceof ApiError && (err.status === 401 || err.status >= 500)) {
+          shouldBreak = true;
+        } else if (!(err instanceof ApiError)) {
           // Network dropped mid-flush: keep remaining ops intact.
-          remaining.push(...queue.slice(i));
-          break;
+          shouldBreak = true;
+        } else {
+          // Drop malformed 4xx op so it doesn't stall unrelated notes.
+          await removeSeqAndAdvance({ seq: next.seq, noteId });
         }
-        // Drop malformed 4xx op so it doesn't stall unrelated notes.
+      } finally {
+        inFlightNoteSeq = null;
       }
+      if (shouldBreak) break;
     }
-
-    await replaceNoteQueue(uid, remaining);
-    setQueuePending(remaining);
 
     if (flushedAny) {
       void queryClient.invalidateQueries({ queryKey: notesKeys.all });
     }
   })().finally(() => {
+    inFlightNoteSeq = null;
     flushInFlight = null;
   });
 

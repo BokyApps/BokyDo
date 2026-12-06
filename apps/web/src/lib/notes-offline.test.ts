@@ -15,6 +15,7 @@ import {
   flushNoteQueue,
   getOfflineNoteConflict,
   patchNoteOffline,
+  resetOfflineNotesState,
 } from './notes-offline.js';
 import {
   readNoteQueue,
@@ -87,6 +88,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  resetOfflineNotesState();
   await clearOfflineNoteConflict('n1', 'u1');
   await clearOfflineNoteConflict('n2', 'u1');
   client.clear();
@@ -340,5 +342,98 @@ describe('offline notes create/edit -> online flush & 409 conflict preservation'
     await clearOfflineNoteConflict('n1', 'u1');
     expect(getOfflineNoteConflict('n1')).toBeUndefined();
     expect(await readNoteQueue('u1')).toEqual([]);
+  });
+
+  it('preserves concurrent edits arriving while a PATCH is mid-flight and advances baseRevision', async () => {
+    await setOfflineEnabled(true);
+    localStorage.setItem('bokydo.offline.user', 'u1');
+    await writeOfflineNote('u1', makeNote('n1', { body: 'Initial', updatedAt: R1 }));
+
+    vi.stubGlobal('navigator', { onLine: false });
+    await patchNoteOffline('n1', { body: 'Edit 1', expectedUpdatedAt: R1 }, { userId: 'u1' });
+
+    let releaseFirstPatch!: () => void;
+    const firstPatchStarted = new Promise<void>((resolveStarted) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const method = init?.method ?? 'GET';
+          if (url === '/api/v1/auth/session') {
+            return new Response(JSON.stringify({ user: { id: 'u1' }, csrfToken: 'csrf-notes' }), {
+              status: 200,
+            });
+          }
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          const parsed = JSON.parse(rawBody) as { body?: string; expectedUpdatedAt?: string };
+          sentBodies.push({ method, body: parsed });
+          if (sentBodies.length === 1) {
+            resolveStarted();
+            await new Promise<void>((resolveGate) => {
+              releaseFirstPatch = resolveGate;
+            });
+            return new Response(
+              JSON.stringify({ note: makeNote('n1', { body: 'Edit 1', updatedAt: R2 }) }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({ note: makeNote('n1', { body: 'Edit 2', updatedAt: R3 }) }),
+            { status: 200 },
+          );
+        }),
+      );
+    });
+    const sentBodies: { method: string; body: { body?: string; expectedUpdatedAt?: string } }[] =
+      [];
+
+    vi.stubGlobal('navigator', { onLine: true });
+    const flushPromise = flushNoteQueue('u1', client);
+    await firstPatchStarted;
+
+    // Simulate a second local edit queued while the first PATCH HTTP call is still open.
+    vi.stubGlobal('navigator', { onLine: false });
+    await patchNoteOffline('n1', { body: 'Edit 2', expectedUpdatedAt: R1 }, { userId: 'u1' });
+    vi.stubGlobal('navigator', { onLine: true });
+
+    releaseFirstPatch();
+    await flushPromise;
+
+    expect(sentBodies).toEqual([
+      { method: 'PATCH', body: { body: 'Edit 1', expectedUpdatedAt: R1 } },
+      { method: 'PATCH', body: { body: 'Edit 2', expectedUpdatedAt: R2 } },
+    ]);
+    expect(await readNoteQueue('u1')).toEqual([]);
+    expect(getOfflineNoteConflict('n1')).toBeUndefined();
+  });
+
+  it('clears in-memory conflicts via resetOfflineNotesState', async () => {
+    await setOfflineEnabled(true);
+    localStorage.setItem('bokydo.offline.user', 'u1');
+    await writeOfflineNote('u1', makeNote('n1', { updatedAt: R1 }));
+
+    vi.stubGlobal('navigator', { onLine: false });
+    await patchNoteOffline('n1', { body: 'Conflicted', expectedUpdatedAt: R1 }, { userId: 'u1' });
+
+    vi.stubGlobal('navigator', { onLine: true });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === '/api/v1/auth/session') {
+          return new Response(JSON.stringify({ user: { id: 'u1' }, csrfToken: 'csrf-notes' }), {
+            status: 200,
+          });
+        }
+        return new Response(JSON.stringify({ error: 'stale_revision', updatedAt: R2 }), {
+          status: 409,
+        });
+      }),
+    );
+
+    await flushNoteQueue('u1', client);
+    expect(getOfflineNoteConflict('n1')).toBeDefined();
+
+    resetOfflineNotesState();
+    expect(getOfflineNoteConflict('n1')).toBeUndefined();
   });
 });

@@ -1,7 +1,20 @@
 // @vitest-environment happy-dom
 /* eslint-disable @typescript-eslint/no-non-null-assertion -- ProseMirror schema/test fixtures are non-null. */
 import { Editor, Node, mergeAttributes, type AnyExtension } from '@tiptap/core';
-import StarterKit from '@tiptap/starter-kit';
+import Blockquote from '@tiptap/extension-blockquote';
+import Bold from '@tiptap/extension-bold';
+import Code from '@tiptap/extension-code';
+import CodeBlock from '@tiptap/extension-code-block';
+import Document from '@tiptap/extension-document';
+import HardBreak from '@tiptap/extension-hard-break';
+import Heading from '@tiptap/extension-heading';
+import HorizontalRule from '@tiptap/extension-horizontal-rule';
+import Italic from '@tiptap/extension-italic';
+import { BulletList, ListItem, ListKeymap, OrderedList } from '@tiptap/extension-list';
+import Paragraph from '@tiptap/extension-paragraph';
+import Strike from '@tiptap/extension-strike';
+import Text from '@tiptap/extension-text';
+import { Dropcursor, Gapcursor, UndoRedo } from '@tiptap/extensions';
 import { undo, redo } from '@tiptap/pm/history';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -40,6 +53,7 @@ const Censored = Node.create({
 });
 
 import { safeTableExtensions } from './table.js';
+import { SafeLink } from './nodes.js';
 import { buildExtensions } from './NoteEditor.js';
 import { markdownToDoc } from './markdown.js';
 
@@ -50,7 +64,32 @@ function makeEditor(content = '<p>hello TOPSECRET world</p>', extra: AnyExtensio
   const onChange: string[] = [];
   const editor = new Editor({
     element: el,
-    extensions: [StarterKit, ...safeTableExtensions, Censored, CensoredRemovalTracker, ...extra],
+    extensions: [
+      Document,
+      Paragraph,
+      Text,
+      HardBreak,
+      Heading,
+      Blockquote,
+      BulletList,
+      OrderedList,
+      ListItem,
+      ListKeymap,
+      CodeBlock,
+      HorizontalRule,
+      Bold,
+      Italic,
+      Strike,
+      Code,
+      Dropcursor,
+      Gapcursor,
+      UndoRedo,
+      ...safeTableExtensions,
+      SafeLink,
+      Censored,
+      CensoredRemovalTracker,
+      ...extra,
+    ],
     content,
     onUpdate: ({ editor }) => onChange.push(editor.state.doc.textContent),
   });

@@ -1,6 +1,7 @@
 import type {
   Note,
   NoteCreateRequest,
+  NoteGraphResponse,
   NoteListResponse,
   NotePatch,
   NoteState,
@@ -28,6 +29,7 @@ export const notesKeys = {
   list: (params: NoteListParams) => ['notes', 'list', params] as const,
   detail: (id: string) => ['notes', 'detail', id] as const,
   tags: () => ['notes', 'tags'] as const,
+  graph: () => ['notes', 'graph'] as const,
   taskNotes: (taskId: string) => ['notes', 'task', taskId] as const,
 };
 
@@ -51,6 +53,7 @@ export function noteListPath(params: NoteListParams, cursor?: string | null): st
 }
 
 export const noteTagsPath = '/api/v1/notes/tags';
+export const noteGraphPath = '/api/v1/notes/graph';
 export const taskNotesPath = (taskId: string) => `/api/v1/tasks/${enc(taskId)}/notes`;
 export const noteFilePath = (id: string) => `/api/v1/note-files/${enc(id)}`;
 export const noteExportPath = (id: string, format: 'md' | 'docx' | 'pdf') =>
@@ -88,6 +91,10 @@ export const noteTagsQuery = queryOptions({
   queryKey: notesKeys.tags(),
   queryFn: () => api<NoteTagsResponse>('GET', noteTagsPath),
 });
+
+export function fetchNoteGraph(): Promise<NoteGraphResponse> {
+  return api<NoteGraphResponse>('GET', noteGraphPath);
+}
 
 export const taskNotesQuery = (taskId: string) =>
   queryOptions({

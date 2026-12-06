@@ -43,17 +43,32 @@ import { NotePreview } from './NotePreview.js';
 /**
  * A group of cards on the board (pinned, or the rest). Cards are moved by dragging their title
  * bar, or from the keyboard: focus the title bar, Space to pick the card up, arrows, Space to drop.
- * A card stays in its group: dragging does not pin or unpin it.
+ * A card stays in its group: dragging does not pin or unpin it. At most one card mounts a full
+ * TipTap editor at a time; inactive cards render the lightweight preview until clicked.
  */
 export function NoteBoard({
   notes,
   focusId,
   onMove,
+  activeId: controlledActiveId,
+  onActivate,
 }: {
   notes: NoteSummary[];
   focusId: string | null;
   onMove: (activeId: string, overId: string) => void;
+  activeId?: string | null | undefined;
+  onActivate?: ((id: string) => void) | undefined;
 }) {
+  const [internalActiveId, setInternalActiveId] = useState<string | null>(focusId);
+  const [prevFocusId, setPrevFocusId] = useState<string | null>(focusId);
+  if (focusId !== prevFocusId) {
+    setPrevFocusId(focusId);
+    if (focusId) setInternalActiveId(focusId);
+  }
+  const resolvedActiveId =
+    onActivate !== undefined ? (controlledActiveId ?? null) : internalActiveId;
+  const activate = onActivate ?? setInternalActiveId;
+
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     // A finger holds the title bar a moment before it drags, so a swipe still scrolls the page.
@@ -79,7 +94,13 @@ export function NoteBoard({
       <SortableContext items={notes.map((note) => note.id)} strategy={rectSortingStrategy}>
         <div className="bk-notes-board">
           {notes.map((note) => (
-            <NoteCard key={note.id} note={note} autoFocus={note.id === focusId} />
+            <NoteCard
+              key={note.id}
+              note={note}
+              active={resolvedActiveId === note.id}
+              autoFocus={note.id === focusId}
+              onActivate={() => activate(note.id)}
+            />
           ))}
         </div>
       </SortableContext>
@@ -97,14 +118,22 @@ const clamp = (value: number, min: number, max: number) => Math.min(Math.max(val
 
 /**
  * A note on the board, edited in place. Drag its title bar to move it; drag any edge or corner to
- * resize it, and the size is remembered on this device. Its editor is only created once the card
- * is near the screen, so a long list does not load every note at once; until then it shows the
- * list's preview.
+ * resize it, and the size is remembered on this device. Inactive cards render the lightweight
+ * list preview until clicked or focused for editing.
  */
-export function NoteCard({ note, autoFocus = false }: { note: NoteSummary; autoFocus?: boolean }) {
+export function NoteCard({
+  note,
+  active = false,
+  autoFocus = false,
+  onActivate,
+}: {
+  note: NoteSummary;
+  active?: boolean;
+  autoFocus?: boolean;
+  onActivate?: (() => void) | undefined;
+}) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState<CardSize | null>(() => readCardSize(note.id));
-  const [live, setLive] = useState(() => autoFocus || typeof IntersectionObserver === 'undefined');
   const sortable = useSortable({ id: note.id });
   const { setNodeRef, setActivatorNodeRef, attributes, listeners } = sortable;
 
@@ -120,20 +149,8 @@ export function NoteCard({ note, autoFocus = false }: { note: NoteSummary; autoF
     [setActivatorNodeRef, attributes, listeners],
   );
 
-  useEffect(() => {
-    const element = ref.current;
-    if (!element || live) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        observer.disconnect();
-        setLive(true);
-      },
-      { rootMargin: '300px' },
-    );
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [live]);
+  const cleanupResizeRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cleanupResizeRef.current?.(), []);
 
   /**
    * Resizing from an edge or corner. The card sits in a flowing board, so it keeps its place and
@@ -142,6 +159,7 @@ export function NoteCard({ note, autoFocus = false }: { note: NoteSummary; autoF
   const startResize = (event: ReactPointerEvent<HTMLDivElement>, edge: Edge) => {
     const card = ref.current;
     if (!card || event.button !== 0) return;
+    cleanupResizeRef.current?.();
     event.preventDefault();
     event.stopPropagation();
     const handle = event.currentTarget;
@@ -157,6 +175,7 @@ export function NoteCard({ note, autoFocus = false }: { note: NoteSummary; autoF
     const before = { width: card.style.width, height: card.style.height };
     let next: CardSize = { width: start.width, height: start.height };
     let moved = false;
+    let settled = false;
 
     const onMove = (e: PointerEvent) => {
       const dx = e.clientX - startX;
@@ -176,9 +195,20 @@ export function NoteCard({ note, autoFocus = false }: { note: NoteSummary; autoF
       card.style.height = `${next.height}px`;
     };
     const stop = (commit: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanupResizeRef.current = null;
       handle.removeEventListener('pointermove', onMove);
       handle.removeEventListener('pointerup', onUp);
       handle.removeEventListener('pointercancel', onCancel);
+      handle.removeEventListener('lostpointercapture', onUp);
+      try {
+        if (handle.hasPointerCapture(event.pointerId)) {
+          handle.releasePointerCapture(event.pointerId);
+        }
+      } catch {
+        // Ignore if handle detached or capture unavailable
+      }
       if (commit && moved) {
         setSize(next);
         saveCardSize(note.id, next);
@@ -189,9 +219,11 @@ export function NoteCard({ note, autoFocus = false }: { note: NoteSummary; autoF
     };
     const onUp = () => stop(true);
     const onCancel = () => stop(false);
+    cleanupResizeRef.current = () => stop(false);
     handle.addEventListener('pointermove', onMove);
     handle.addEventListener('pointerup', onUp);
     handle.addEventListener('pointercancel', onCancel);
+    handle.addEventListener('lostpointercapture', onUp);
   };
 
   return (
@@ -208,14 +240,14 @@ export function NoteCard({ note, autoFocus = false }: { note: NoteSummary; autoF
       }}
     >
       <CardDragContext.Provider value={drag}>
-        {live ? (
+        {active || autoFocus ? (
           <NoteCardEditor
             noteId={note.id}
             autoFocus={autoFocus}
-            fallback={<NoteCardPlaceholder note={note} />}
+            fallback={<NoteCardPlaceholder note={note} onActivate={onActivate} />}
           />
         ) : (
-          <NoteCardPlaceholder note={note} />
+          <NoteCardPlaceholder note={note} onActivate={onActivate} />
         )}
       </CardDragContext.Provider>
       {EDGES.map((edge) => (
@@ -232,20 +264,53 @@ export function NoteCard({ note, autoFocus = false }: { note: NoteSummary; autoF
 }
 
 /** The card before its editor has loaded: title, formatted preview, tags and date. */
-function NoteCardPlaceholder({ note }: { note: NoteSummary }) {
+function NoteCardPlaceholder({
+  note,
+  onActivate,
+}: {
+  note: NoteSummary;
+  onActivate?: (() => void) | undefined;
+}) {
+  const { t } = useTranslation();
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      onClick={(e) => {
+        if (!onActivate) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('a, button, .bk-note-card-handle')) return;
+        onActivate();
+      }}
+    >
       <NoteCardTitlebar
         title={note.title}
         actions={
-          note.pinned && (
-            <span className="shrink-0 px-1 text-accent">
-              <StarIcon filled />
-            </span>
-          )
+          <div className="flex items-center gap-0.5">
+            {note.pinned && (
+              <span className="shrink-0 px-1 text-accent">
+                <StarIcon filled />
+              </span>
+            )}
+            {onActivate && (
+              <button
+                type="button"
+                className="rounded px-1.5 py-0.5 text-xs text-muted hover:bg-surface-alt hover:text-fg"
+                aria-label={t('notes.editCard', { defaultValue: 'Edit note' })}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onActivate();
+                }}
+              >
+                {t('notes.editShort', { defaultValue: 'Edit' })}
+              </button>
+            )}
+          </div>
         }
       />
-      <div className="min-h-0 flex-1 overflow-hidden px-3 pt-1">
+      <div
+        data-note-preview={note.id}
+        className="min-h-0 flex-1 cursor-text overflow-hidden px-3 pt-1"
+      >
         {note.preview?.length ? (
           <NotePreview blocks={note.preview} />
         ) : (

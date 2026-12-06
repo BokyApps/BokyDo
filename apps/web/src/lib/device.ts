@@ -1,3 +1,6 @@
+import { resetOfflineHabitsState } from './habits.js';
+import { clearNoteLayouts } from './note-layout.js';
+import { resetOfflineNotesState } from './notes-offline.js';
 import { wipeOffline } from './offline.js';
 
 /**
@@ -7,6 +10,9 @@ import { wipeOffline } from './offline.js';
  * leave the page before the header takes effect.
  */
 export async function wipeDevice(): Promise<void> {
+  clearNoteLayouts();
+  resetOfflineHabitsState();
+  resetOfflineNotesState();
   await wipeOffline();
   try {
     if (typeof caches !== 'undefined') {

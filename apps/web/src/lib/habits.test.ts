@@ -13,6 +13,7 @@ import {
   flushHabitQueue,
   habitsQueryKey,
   projectHabits,
+  resetOfflineHabitsState,
   saveHabitOffline,
 } from './habits.js';
 import {
@@ -86,6 +87,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  resetOfflineHabitsState();
   client.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -329,5 +331,86 @@ describe('offline habits round-trip and flush', () => {
     );
     await flushHabitQueue('u1', client);
     expect(await readHabitQueue('u1')).toHaveLength(1);
+  });
+
+  it('preserves concurrent check-ins arriving while a habit op is mid-flight and resets in-memory state', async () => {
+    await setOfflineEnabled(true);
+    await writeOfflineHabits('u1', {
+      today: '2026-11-14',
+      habits: [makeHabit({ id: 'h1', name: 'Read' })],
+    });
+
+    vi.stubGlobal('navigator', { onLine: false });
+    await checkInHabitOffline(
+      {
+        habitId: 'h1',
+        date: '2026-11-14',
+        completed: true,
+        userId: 'u1',
+        today: '2026-11-14',
+        weekStart: 'monday',
+      },
+      client,
+    );
+
+    const putBodies: { completed?: boolean }[] = [];
+    let releaseFirstPut!: () => void;
+    const firstPutStarted = new Promise<void>((resolveStarted) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url === '/api/v1/auth/session') {
+            return new Response(JSON.stringify({ user: { id: 'u1' }, csrfToken: 'csrf-fresh' }), {
+              status: 200,
+            });
+          }
+          const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+          const parsed = JSON.parse(rawBody) as { completed?: boolean };
+          putBodies.push(parsed);
+          if (putBodies.length === 1) {
+            resolveStarted();
+            await new Promise<void>((resolveGate) => {
+              releaseFirstPut = resolveGate;
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              habit: makeHabit({ id: 'h1', todayCompleted: Boolean(parsed.completed) }),
+            }),
+            { status: 200 },
+          );
+        }),
+      );
+    });
+
+    vi.stubGlobal('navigator', { onLine: true });
+    const flushPromise = flushHabitQueue('u1', client);
+    await firstPutStarted;
+
+    // Toggle check-in while the first PUT is still open.
+    vi.stubGlobal('navigator', { onLine: false });
+    await checkInHabitOffline(
+      {
+        habitId: 'h1',
+        date: '2026-11-14',
+        completed: false,
+        userId: 'u1',
+        today: '2026-11-14',
+        weekStart: 'monday',
+      },
+      client,
+    );
+    vi.stubGlobal('navigator', { onLine: true });
+
+    releaseFirstPut();
+    await flushPromise;
+
+    expect(putBodies).toEqual([{ completed: true }, { completed: false }]);
+    expect(await readHabitQueue('u1')).toEqual([]);
+
+    resetOfflineHabitsState();
+    await flushHabitQueue('u1', client);
+    expect(putBodies).toEqual([{ completed: true }, { completed: false }]);
   });
 });

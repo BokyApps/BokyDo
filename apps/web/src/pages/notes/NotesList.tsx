@@ -1,11 +1,12 @@
 import type { NoteState } from '@bokydo/shared';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Page, ViewHeader } from '../../components/ViewHeader.js';
 import { Alert, Button, Card, inputClass } from '../../components/ui.js';
 import { ApiError } from '../../lib/api.js';
+import { readNoteViewMode, saveNoteViewMode, type NoteViewMode } from '../../lib/note-layout.js';
 import { noteErrorMessage, notesKeys, type NoteListParams } from '../../lib/notes.js';
 import {
   createNoteOffline,
@@ -17,6 +18,8 @@ import {
 import { useSyncState } from '../../lib/sync.js';
 import { useToast } from '../../lib/toasts.js';
 import { NoteBoard, useNoteOrder } from './NoteCard.js';
+
+const NotesCanvas = lazy(() => import('./NotesCanvas.js'));
 
 const TABS: NoteState[] = ['active', 'archived', 'trashed'];
 
@@ -32,6 +35,7 @@ export function NotesList() {
   const [tag, setTag] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
+  const [viewMode, setViewMode] = useState<NoteViewMode>(readNoteViewMode);
 
   // Debounced -> q, so typing does not fire a request per keystroke.
   useEffect(() => {
@@ -40,6 +44,7 @@ export function NotesList() {
   }, [search]);
 
   const params = useMemo<NoteListParams>(() => ({ q, tag, state: tab }), [q, tag, tab]);
+  const isCanvas = viewMode === 'canvas' && tab === 'active';
 
   const list = useInfiniteQuery({
     queryKey: notesKeys.list(params),
@@ -52,19 +57,36 @@ export function NotesList() {
 
   /** The note just created on the board: its card opens with the title focused. */
   const [focusId, setFocusId] = useState<string | null>(null);
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const activateNote = (id: string) => {
+    setActiveNoteId(id);
+    if (focusId && focusId !== id) setFocusId(null);
+  };
+  const setMode = (mode: NoteViewMode) => {
+    setViewMode(mode);
+    saveNoteViewMode(mode);
+  };
   const create = useMutation({
     networkMode: 'always',
     mutationFn: (id: string) =>
       createNoteOffline({ id, title: '', body: '', tags: [], pinned: false }, userId),
     onSuccess: async (_res, id) => {
-      await client.invalidateQueries({ queryKey: notesKeys.lists() });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: notesKeys.lists() }),
+        client.invalidateQueries({ queryKey: notesKeys.graph() }),
+      ]);
       setFocusId(id);
+      setActiveNoteId(id);
     },
     onError: async (err, id) => {
       // A retried create with the same id is idempotent: the note already exists, so just open it.
       if (err instanceof ApiError && err.code === 'id_conflict') {
-        await client.invalidateQueries({ queryKey: notesKeys.lists() });
+        await Promise.all([
+          client.invalidateQueries({ queryKey: notesKeys.lists() }),
+          client.invalidateQueries({ queryKey: notesKeys.graph() }),
+        ]);
         setFocusId(id);
+        setActiveNoteId(id);
       } else {
         toast({ tone: 'error', message: noteErrorMessage(err) });
       }
@@ -99,7 +121,7 @@ export function NotesList() {
           defaultValue: 'Keep thoughts, links and files next to your tasks.',
         })}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {pendingIds.size > 0 && (
               <span
                 role="status"
@@ -107,6 +129,34 @@ export function NotesList() {
               >
                 {t('notes.waitingSync', { defaultValue: 'Waiting to sync' })}
               </span>
+            )}
+            {tab === 'active' && (
+              <div
+                className="inline-flex rounded-lg border border-line bg-surface p-0.5"
+                role="group"
+                aria-label={t('notes.viewMode.label', { defaultValue: 'Notes layout' })}
+              >
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'grid'}
+                  onClick={() => setMode('grid')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                    viewMode === 'grid' ? 'bg-accent text-on-accent' : 'text-muted hover:text-fg'
+                  }`}
+                >
+                  {t('notes.viewMode.grid', { defaultValue: 'Grid' })}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'canvas'}
+                  onClick={() => setMode('canvas')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                    viewMode === 'canvas' ? 'bg-accent text-on-accent' : 'text-muted hover:text-fg'
+                  }`}
+                >
+                  {t('notes.viewMode.canvas', { defaultValue: 'Canvas' })}
+                </button>
+              </div>
             )}
             <Button onClick={newNote} busy={create.isPending}>
               {t('notes.new', { defaultValue: 'New note' })}
@@ -214,76 +264,114 @@ export function NotesList() {
         </div>
       )}
 
-      {list.isError && (
-        <Alert>
-          {noteErrorMessage(list.error)}{' '}
-          <Button variant="secondary" onClick={() => void list.refetch()}>
-            {t('common.retry', { defaultValue: 'Try again' })}
-          </Button>
-        </Alert>
-      )}
-      {list.isPending && (
-        <p className="text-sm text-muted" role="status">
-          {t('common.loading', { defaultValue: 'Loading…' })}
-        </p>
-      )}
-      {!list.isPending && notes.length === 0 && (
-        <Card className="text-center">
-          <p className="font-medium">
-            {q || tag
-              ? t('notes.empty.filtered', { defaultValue: 'No notes match this search.' })
-              : tab === 'trashed'
-                ? t('notes.empty.trash', { defaultValue: 'Trash is empty.' })
-                : t('notes.empty.title', { defaultValue: 'No notes yet' })}
-          </p>
-          {!q && !tag && tab === 'active' && (
-            <p className="mt-1 text-sm text-muted">
-              {t('notes.empty.body', {
-                defaultValue: 'Capture an idea, a link, or something to remember.',
-              })}
+      {isCanvas ? (
+        <Suspense
+          fallback={
+            <p className="text-sm text-muted" role="status">
+              {t('common.loading', { defaultValue: 'Loading…' })}
+            </p>
+          }
+        >
+          <NotesCanvas
+            userId={userId}
+            q={q}
+            tag={tag}
+            focusId={focusId}
+            activeId={activeNoteId}
+            onActivate={activateNote}
+            onCreateNote={newNote}
+            creating={create.isPending}
+          />
+        </Suspense>
+      ) : (
+        <>
+          {list.isError && (
+            <Alert>
+              {noteErrorMessage(list.error)}{' '}
+              <Button variant="secondary" onClick={() => void list.refetch()}>
+                {t('common.retry', { defaultValue: 'Try again' })}
+              </Button>
+            </Alert>
+          )}
+          {list.isPending && (
+            <p className="text-sm text-muted" role="status">
+              {t('common.loading', { defaultValue: 'Loading…' })}
             </p>
           )}
-          {!q && !tag && tab === 'active' && (
-            <Button className="mt-4" onClick={newNote} busy={create.isPending}>
-              {t('notes.newFirst', { defaultValue: 'Create your first note' })}
-            </Button>
-          )}
-        </Card>
-      )}
-
-      {notes.length > 0 && (
-        <div className="bk-notes-canvas">
-          {pinned.length > 0 && (
-            <section aria-label={t('notes.pinned', { defaultValue: 'Pinned' })} className="mb-6">
-              <h2 className="mb-2 text-xs font-semibold text-muted">
-                {t('notes.pinned', { defaultValue: 'Pinned' })}
-              </h2>
-              <NoteBoard notes={pinned} focusId={focusId} onMove={move} />
-            </section>
-          )}
-          {others.length > 0 && (
-            <section aria-label={t('notes.other', { defaultValue: 'Notes' })}>
-              {pinned.length > 0 && (
-                <h2 className="mb-2 text-xs font-semibold text-muted">
-                  {t('notes.other', { defaultValue: 'Notes' })}
-                </h2>
+          {!list.isPending && notes.length === 0 && (
+            <Card className="text-center">
+              <p className="font-medium">
+                {q || tag
+                  ? t('notes.empty.filtered', { defaultValue: 'No notes match this search.' })
+                  : tab === 'trashed'
+                    ? t('notes.empty.trash', { defaultValue: 'Trash is empty.' })
+                    : t('notes.empty.title', { defaultValue: 'No notes yet' })}
+              </p>
+              {!q && !tag && tab === 'active' && (
+                <p className="mt-1 text-sm text-muted">
+                  {t('notes.empty.body', {
+                    defaultValue: 'Capture an idea, a link, or something to remember.',
+                  })}
+                </p>
               )}
-              <NoteBoard notes={others} focusId={focusId} onMove={move} />
-            </section>
+              {!q && !tag && tab === 'active' && (
+                <Button className="mt-4" onClick={newNote} busy={create.isPending}>
+                  {t('notes.newFirst', { defaultValue: 'Create your first note' })}
+                </Button>
+              )}
+            </Card>
           )}
-        </div>
-      )}
 
-      {list.hasNextPage && (
-        <div className="mt-4 flex justify-center">
-          <Button
-            variant="secondary"
-            onClick={() => void list.fetchNextPage()}
-            busy={list.isFetchingNextPage}
-          >
-            {t('notes.loadMore', { defaultValue: 'Load more' })}
-          </Button>
-        </div>
+          {notes.length > 0 && (
+            <div className="bk-notes-canvas">
+              {pinned.length > 0 && (
+                <section
+                  aria-label={t('notes.pinned', { defaultValue: 'Pinned' })}
+                  className="mb-6"
+                >
+                  <h2 className="mb-2 text-xs font-semibold text-muted">
+                    {t('notes.pinned', { defaultValue: 'Pinned' })}
+                  </h2>
+                  <NoteBoard
+                    notes={pinned}
+                    focusId={focusId}
+                    activeId={activeNoteId}
+                    onActivate={activateNote}
+                    onMove={move}
+                  />
+                </section>
+              )}
+              {others.length > 0 && (
+                <section aria-label={t('notes.other', { defaultValue: 'Notes' })}>
+                  {pinned.length > 0 && (
+                    <h2 className="mb-2 text-xs font-semibold text-muted">
+                      {t('notes.other', { defaultValue: 'Notes' })}
+                    </h2>
+                  )}
+                  <NoteBoard
+                    notes={others}
+                    focusId={focusId}
+                    activeId={activeNoteId}
+                    onActivate={activateNote}
+                    onMove={move}
+                  />
+                </section>
+              )}
+            </div>
+          )}
+
+          {list.hasNextPage && (
+            <div className="mt-4 flex justify-center">
+              <Button
+                variant="secondary"
+                onClick={() => void list.fetchNextPage()}
+                busy={list.isFetchingNextPage}
+              >
+                {t('notes.loadMore', { defaultValue: 'Load more' })}
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </Page>
   );
