@@ -374,17 +374,21 @@ export async function writeNoteListCache<T>(
 
 export async function readOfflineNote(userId: string, noteId: string): Promise<Note | null> {
   if (!offlineEnabled() || !hasIndexedDb() || !userId) return null;
-  const record = await transact<StoredNoteDetail | undefined>(
-    OFFLINE_STORES.noteDetails,
-    'readonly',
-    (store) => store.get(noteKey(userId, noteId)),
-  ).catch(() => undefined);
-  if (!record || record.userId !== userId) return null;
-  // Touch LRU timestamp asynchronously so reads remain cheap.
-  void transact(OFFLINE_STORES.noteDetails, 'readwrite', (store) =>
-    store.put({ ...record, accessedAt: Date.now() }),
-  ).catch(() => undefined);
-  return record.note;
+  let found: Note | null = null;
+  await runTx<StoredNoteDetail | undefined>(OFFLINE_STORES.noteDetails, 'readwrite', (tx) => {
+    const store = tx.objectStore(OFFLINE_STORES.noteDetails);
+    const req = store.get(noteKey(userId, noteId)) as IDBRequest<StoredNoteDetail | undefined>;
+    req.onsuccess = () => {
+      const record = req.result;
+      if (!record || record.userId !== userId) return;
+      found = record.note;
+      store.put({ ...record, accessedAt: Date.now() });
+    };
+    return req;
+  }).catch(() => {
+    found = null;
+  });
+  return found;
 }
 
 export async function readAllOfflineNotes(userId: string): Promise<Note[]> {

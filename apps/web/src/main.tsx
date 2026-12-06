@@ -3,7 +3,12 @@ import { RouterProvider } from '@tanstack/react-router';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { DEFAULT_PREFERENCES } from '@bokydo/shared';
-import { applyAppearance, cachedAppearance, loadBaseFonts } from './lib/appearance.js';
+import {
+  applyAppearance,
+  applyThemeVariables,
+  cachedAppearance,
+  loadBaseFonts,
+} from './lib/appearance.js';
 import { queryClient } from './lib/queries.js';
 import { ReauthProvider } from './lib/reauth.js';
 import { router } from './router.js';
@@ -12,13 +17,12 @@ import './index.css';
 import { initI18n, rememberedLanguage, setLanguage } from './i18n.js';
 import { stashJoinToken } from './lib/join.js';
 
-// Finish loading the initial bundled face before rendering text. Subsequent changes keep the
-// current face visible while the replacement loads, so no system-font flash is shown.
-async function start() {
-  await Promise.allSettled([
-    applyAppearance(cachedAppearance() ?? DEFAULT_PREFERENCES.appearance),
-    loadBaseFonts(),
-  ]);
+// Apply cached theme tokens synchronously so first paint uses the user's palette without waiting
+// on network font requests; font files warm asynchronously in the background.
+function start() {
+  const initialAppearance = cachedAppearance() ?? DEFAULT_PREFERENCES.appearance;
+  applyThemeVariables(initialAppearance);
+  void Promise.allSettled([applyAppearance(initialAppearance), loadBaseFonts()]);
   // A /join#token link opened while signed out survives the trip through sign-in.
   stashJoinToken();
   void initI18n();
@@ -36,4 +40,4 @@ async function start() {
     </StrictMode>,
   );
 }
-void start();
+start();

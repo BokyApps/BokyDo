@@ -36,11 +36,14 @@ async function loadFont(id: FontId): Promise<void> {
   const family = unquote(font.stack.split(',')[0] ?? '');
   const loaded = (async () => {
     await FONT_LOADERS[id]();
-    // Fontsource splits families into unicode ranges and weights. Loading only the default
-    // space character would leave accented, Greek or Cyrillic task names falling back later.
+    // Fontsource splits families into unicode ranges and weights. Eagerly warm the Latin base
+    // subset so non-Latin fonts are not downloaded unless text actually renders those code points.
     const faces = [...document.fonts].filter((face) => unquote(face.family) === family);
     if (!faces.length) throw new Error('Bundled font unavailable');
-    await Promise.all(faces.map((face) => face.load()));
+    const latinFaces = faces.filter(
+      (face) => !face.unicodeRange || /U\+0*(?:0|20)(?:-|,|$)/i.test(face.unicodeRange),
+    );
+    await Promise.all((latinFaces.length > 0 ? latinFaces : faces).map((face) => face.load()));
   })();
   fontLoads.set(id, loaded);
   try {
@@ -64,9 +67,8 @@ export function preloadFonts(): void {
 const STORAGE_KEY = 'bokydo.appearance';
 const systemDark = () => window.matchMedia('(prefers-color-scheme: dark)').matches;
 
-/** Apply theme colours, font, size and density to the document (CSSOM only: CSP-safe). */
-export async function applyAppearance(appearance: Appearance): Promise<void> {
-  const revision = ++fontRevision;
+/** Apply theme CSS variables and density synchronously before first paint (CSSOM only: CSP-safe). */
+export function applyThemeVariables(appearance: Appearance): void {
   const mode = appearance.mode === 'system' ? (systemDark() ? 'dark' : 'light') : appearance.mode;
   const theme = getTheme(mode === 'dark' ? appearance.darkTheme : appearance.lightTheme, mode);
   const root = document.documentElement;
@@ -76,6 +78,13 @@ export async function applyAppearance(appearance: Appearance): Promise<void> {
   root.dataset.theme = theme.id;
   root.dataset.density = appearance.density;
   root.style.setProperty('--bk-text-size', TEXT_SIZES[appearance.textSize]);
+}
+
+/** Apply theme colours, font, size and density to the document (CSSOM only: CSP-safe). */
+export async function applyAppearance(appearance: Appearance): Promise<void> {
+  const revision = ++fontRevision;
+  applyThemeVariables(appearance);
+  const root = document.documentElement;
   const font = FONTS.find((f) => f.id === appearance.font) ?? FONTS[0];
   // Keep the current loaded face until ALL required weights are ready. A slower earlier
   // selection must never overwrite the user's latest choice.

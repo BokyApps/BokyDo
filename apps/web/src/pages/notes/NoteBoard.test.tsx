@@ -4,16 +4,21 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readCardSize, readNoteOrder } from '../../lib/note-layout.js';
-import { mergeOrder, NoteCard, useNoteOrder } from './NoteCard.js';
+import { mergeOrder, NoteBoard, NoteCard, useNoteOrder } from './NoteCard.js';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (_key: string, opts?: { defaultValue?: string }) => opts?.defaultValue ?? _key,
   }),
 }));
-// The card's editor is tested with NoteDetail; here it is the preview it falls back to.
+// The card's editor is tested with NoteDetail; here it marks mount state and renders its fallback.
 vi.mock('./NoteDetail.js', () => ({
-  NoteCardEditor: ({ fallback }: { fallback: unknown }) => fallback,
+  NoteCardEditor: ({ noteId, fallback }: { noteId: string; fallback: unknown }) => (
+    <>
+      <span hidden data-editor-mounted={noteId} />
+      {fallback}
+    </>
+  ),
 }));
 
 const note = (id: string, title = id): NoteSummary =>
@@ -184,5 +189,39 @@ describe('resizing a card', () => {
     expect(handle?.getAttribute('role')).toBe('button');
     expect(handle?.getAttribute('aria-roledescription')).toBe('sortable');
     expect(handle?.textContent).toBe('Card');
+  });
+});
+
+describe('NoteBoard single-active click-to-edit', () => {
+  const mountedIds = () =>
+    [...container.querySelectorAll('[data-editor-mounted]')].map((el) =>
+      el.getAttribute('data-editor-mounted'),
+    );
+
+  it('mounts zero editors initially, activates on preview click, and switches cleanly', async () => {
+    const notes = [note('n1', 'First'), note('n2', 'Second'), note('n3', 'Third')];
+    await act(async () =>
+      root.render(<NoteBoard notes={notes} focusId={null} onMove={() => {}} />),
+    );
+    expect(mountedIds()).toEqual([]);
+
+    const firstPreview = container.querySelector<HTMLElement>('[data-note-preview="n1"]');
+    expect(firstPreview).not.toBeNull();
+    await act(async () => {
+      firstPreview?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(mountedIds()).toEqual(['n1']);
+
+    const secondPreview = container.querySelector<HTMLElement>('[data-note-preview="n2"]');
+    await act(async () => {
+      secondPreview?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(mountedIds()).toEqual(['n2']);
+  });
+
+  it('activates the newly focused note immediately when focusId is provided', async () => {
+    const notes = [note('n1', 'First'), note('n2', 'Second')];
+    await act(async () => root.render(<NoteBoard notes={notes} focusId="n2" onMove={() => {}} />));
+    expect(mountedIds()).toEqual(['n2']);
   });
 });

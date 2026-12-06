@@ -26,13 +26,38 @@ function serviceWorker(): Plugin {
     name: 'bokydo-service-worker',
     apply: 'build',
     generateBundle(_options, bundle) {
-      const assets: string[] = [];
       const hashInput: string[] = [];
+      const precache = new Set<string>();
+      const queue: string[] = [];
       for (const [fileName, output] of Object.entries(bundle)) {
         if (fileName === 'sw.js') continue;
-        assets.push(fileName);
         hashInput.push(fileName, output.type === 'chunk' ? output.code : String(output.source));
+        if (output.type === 'chunk' && output.isEntry) {
+          queue.push(fileName);
+        } else if (
+          output.type === 'asset' &&
+          (/^assets\/(inter|jetbrains-mono)-latin-.*\.woff2$/.test(fileName) ||
+            (fileName.endsWith('.css') && fileName.startsWith('assets/index-')))
+        ) {
+          precache.add(fileName);
+        }
       }
+      while (queue.length > 0) {
+        const current = queue.pop();
+        if (!current || precache.has(current)) continue;
+        const output = bundle[current];
+        if (!output || output.type !== 'chunk') continue;
+        if (output.code.trim().length > 0) {
+          precache.add(current);
+        }
+        for (const importedCss of output.viteMetadata?.importedCss ?? []) {
+          precache.add(importedCss);
+        }
+        for (const dep of output.imports) {
+          if (!precache.has(dep)) queue.push(dep);
+        }
+      }
+      const assets = [...precache].sort();
       // Fold the non-hashed public files in too, so an icon or the manifest bumps the version.
       for (const file of STATIC_FILES) {
         hashInput.push(file, String(readFileSync(new URL(`./public${file}`, import.meta.url))));
@@ -63,5 +88,49 @@ export default defineConfig({
     sourcemap: false,
     // Keep everything as external files so the strict CSP (no inline scripts/styles) holds.
     assetsInlineLimit: 0,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          includeDependenciesRecursively: false,
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 40,
+            },
+            {
+              name: 'prosemirror',
+              test: /node_modules[\\/](prosemirror-|@tiptap[\\/]pm)/,
+              priority: 30,
+            },
+            {
+              name: 'tiptap',
+              test: /node_modules[\\/]@tiptap[\\/]/,
+              priority: 25,
+            },
+            {
+              name: 'vendor-markdown',
+              test: /node_modules[\\/](markdown-it|entities|uc\.micro|punycode|mdurl|linkify-it)[\\/]/,
+              priority: 25,
+            },
+            {
+              name: 'vendor-tanstack',
+              test: /node_modules[\\/]@tanstack[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-dnd',
+              test: /node_modules[\\/]@dnd-kit[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-i18n',
+              test: /node_modules[\\/](i18next|react-i18next)[\\/]/,
+              priority: 20,
+            },
+          ],
+        },
+      },
+    },
   },
 });

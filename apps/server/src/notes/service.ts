@@ -7,6 +7,10 @@ import {
   normaliseNoteTags,
   toSearchText,
   type Note,
+  type NoteGraphNoteEdge,
+  type NoteGraphResponse,
+  type NoteGraphTaskEdge,
+  type NoteGraphTaskNode,
   type NoteListResponse,
   type NoteState,
   type NoteSummary,
@@ -262,6 +266,100 @@ export async function listNoteTags(db: Database, userId: string): Promise<NoteTa
     order by t.tag
   `);
   return { tags: rows.map((row) => ({ tag: row.tag, count: Number(row.count) })) };
+}
+
+export const NOTE_GRAPH_LIMIT = 500;
+
+/**
+ * Spatial graph for the active-notes canvas: up to `NOTE_GRAPH_LIMIT` active non-trashed notes,
+ * intra-set note links, and (when permitted) visible linked tasks with deduplicated task nodes.
+ */
+export async function getNoteGraph(
+  db: Database,
+  userId: string,
+  options: NoteReadOptions = {},
+): Promise<NoteGraphResponse> {
+  const rows = await db
+    .select(NOTE_LIST_COLUMNS)
+    .from(notes)
+    .where(and(eq(notes.ownerUserId, userId), isNull(notes.trashedAt), eq(notes.state, 'active')))
+    .orderBy(desc(notes.pinned), desc(notes.updatedAt), desc(notes.id))
+    .limit(NOTE_GRAPH_LIMIT + 1);
+
+  const truncated = rows.length > NOTE_GRAPH_LIMIT;
+  const page = rows.slice(0, NOTE_GRAPH_LIMIT);
+  if (page.length === 0) {
+    return { notes: [], noteLinks: [], tasks: [], taskLinks: [], truncated: false };
+  }
+
+  const noteIds = page.map((row) => row.id);
+  const [noteEdges, linkedTaskRows] = await Promise.all([
+    db
+      .select({ fromNoteId: noteLinks.fromNoteId, toNoteId: noteLinks.toNoteId })
+      .from(noteLinks)
+      .innerJoin(notes, and(eq(notes.id, noteLinks.fromNoteId), eq(notes.ownerUserId, userId)))
+      .where(and(inArray(noteLinks.fromNoteId, noteIds), inArray(noteLinks.toNoteId, noteIds))),
+    options.linkedTasks === false
+      ? Promise.resolve([])
+      : db
+          .select({
+            noteId: noteTaskLinks.noteId,
+            id: tasks.id,
+            content: tasks.content,
+            projectId: tasks.projectId,
+            completed: tasks.isCompleted,
+            sources: sql<string[]>`array_agg(distinct ${noteTaskLinks.source})`,
+          })
+          .from(noteTaskLinks)
+          .innerJoin(notes, and(eq(notes.id, noteTaskLinks.noteId), eq(notes.ownerUserId, userId)))
+          .innerJoin(tasks, eq(tasks.id, noteTaskLinks.taskId))
+          .innerJoin(projects, eq(projects.id, tasks.projectId))
+          .innerJoin(
+            projectMembers,
+            and(eq(projectMembers.projectId, projects.id), eq(projectMembers.userId, userId)),
+          )
+          .where(
+            and(
+              inArray(noteTaskLinks.noteId, noteIds),
+              isNull(tasks.deletedAt),
+              isNull(projects.deletedAt),
+            ),
+          )
+          .groupBy(
+            noteTaskLinks.noteId,
+            tasks.id,
+            tasks.content,
+            tasks.projectId,
+            tasks.isCompleted,
+          )
+          .orderBy(asc(tasks.content), asc(tasks.id)),
+  ]);
+
+  const taskMap = new Map<string, NoteGraphTaskNode>();
+  const taskLinks: NoteGraphTaskEdge[] = [];
+  for (const row of linkedTaskRows) {
+    if (!taskMap.has(row.id)) {
+      taskMap.set(row.id, {
+        id: row.id,
+        content: row.content,
+        projectId: row.projectId,
+        completed: row.completed,
+      });
+    }
+    taskLinks.push({
+      noteId: row.noteId,
+      taskId: row.id,
+      sources: linkSources(row.sources),
+    });
+  }
+
+  return {
+    notes: page.map(listSummaryOf),
+    noteLinks: noteEdges satisfies NoteGraphNoteEdge[],
+    tasks: [...taskMap.values()],
+    taskLinks,
+    truncated,
+  };
 }
 
 /** One note with its body, backlinks, currently visible linked tasks and files. */

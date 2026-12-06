@@ -1,6 +1,6 @@
 import type { Appearance, Preferences, PreferencesPatch } from '@bokydo/shared';
 import { FAMILIES, FONTS, getTheme, TEXT_SIZES, THEMES, type Mode } from '@bokydo/themes';
-import { useEffect, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { AccountDataSettings } from '../components/AccountDataSettings.js';
 import { ApiAccessSettings } from '../components/ApiAccessSettings.js';
@@ -12,7 +12,6 @@ import { Card, Checkbox, SelectField } from '../components/ui.js';
 import { Page, ViewHeader } from '../components/ViewHeader.js';
 import { AUTO_LANGUAGE, LANGUAGES, rememberLanguage } from '../i18n.js';
 import { usePreferences, useSend, useSyncState } from '../lib/sync.js';
-import { preloadFonts } from '../lib/appearance.js';
 import { useTranslation } from 'react-i18next';
 import { CalendarSettings } from './CalendarSettings.js';
 import { NotificationSettings } from './NotificationSettings.js';
@@ -194,7 +193,6 @@ function ThemesSettings({
   update: (p: PreferencesPatch) => void;
 }) {
   const { t } = useTranslation();
-  useEffect(() => preloadFonts(), []);
   const a = prefs.appearance;
   const set = (patch: Partial<Appearance>) => update({ appearance: patch });
   const activeFamily =

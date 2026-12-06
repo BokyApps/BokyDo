@@ -16,6 +16,7 @@ import {
   createNote,
   deleteNote,
   getNote,
+  getNoteGraph,
   linkNoteToTask,
   listNotes,
   listNoteTags,
@@ -107,6 +108,10 @@ export async function registerNoteRoutes(
 
   app.get('/api/v1/notes/tags', accountWide('notes:read'), async (req) =>
     listNoteTags(db, requireUser(req).id),
+  );
+
+  app.get('/api/v1/notes/graph', accountWide('notes:read'), async (req) =>
+    getNoteGraph(db, requireUser(req).id, readOptions(req)),
   );
 
   app.post(

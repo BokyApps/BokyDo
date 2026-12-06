@@ -381,6 +381,18 @@
     "notes": {
       "archive": "Archive",
       "back": "Back to notes",
+      "canvas": {
+        "arrange": "Auto-arrange",
+        "controls": "Canvas controls",
+        "fit": "Fit",
+        "linkedTask": "Task",
+        "openProject": "Open",
+        "regionLabel": "Spatial notes canvas",
+        "tasks": "Tasks",
+        "truncated": "Showing the first 500 active notes on the canvas.",
+        "zoomIn": "Zoom in",
+        "zoomOut": "Zoom out"
+      },
       "cardHandleHint": "Drag to move. Double-click to rename.",
       "cardHandleMoveHint": "Drag to move.",
       "censor": {
@@ -417,6 +429,7 @@
       "delete": "Delete forever",
       "deleteMessage": "This permanently deletes the note and its files. It cannot be undone.",
       "deleteTitle": "Delete forever?",
+      "editCard": "Edit note",
       "editor": {
         "apply": "Apply",
         "bold": "Bold",
@@ -480,6 +493,7 @@
         "uploading": "Uploading {{name}}…",
         "uploadRemove": "Remove upload"
       },
+      "editShort": "Edit",
       "empty": {
         "body": "Capture an idea, a link, or something to remember.",
         "filtered": "No notes match this search.",
@@ -560,6 +574,11 @@
       "unsafeSave": "This note couldn't be saved safely — please copy your text and report it",
       "untitled": "Untitled",
       "uploadOffline": "File uploads are unavailable while offline.",
+      "viewMode": {
+        "canvas": "Canvas",
+        "grid": "Grid",
+        "label": "Notes layout"
+      },
       "waitingSync": "Waiting to sync"
     },
     "notifications": {

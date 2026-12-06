@@ -132,6 +132,7 @@ const EXPECTED: Record<string, `${Access}/${SetupPhase}`> = {
   // Notes (ADR 0025): personal, owner-scoped, bearer-token friendly
   'GET /api/v1/notes': 'user/after',
   'GET /api/v1/notes/tags': 'user/after',
+  'GET /api/v1/notes/graph': 'user/after',
   'POST /api/v1/notes': 'user/after',
   'GET /api/v1/notes/:id': 'user/after',
   'PATCH /api/v1/notes/:id': 'user/after',
@@ -200,6 +201,7 @@ const TOKEN_SCOPES: Record<string, string> = {
   'PUT /api/v1/habits/:id/check-ins/:date': 'habits:write',
   'GET /api/v1/notes': 'notes:read',
   'GET /api/v1/notes/tags': 'notes:read',
+  'GET /api/v1/notes/graph': 'notes:read',
   'POST /api/v1/notes': 'notes:write',
   'GET /api/v1/notes/:id': 'notes:read',
   'PATCH /api/v1/notes/:id': 'notes:write',
