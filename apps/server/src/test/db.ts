@@ -19,17 +19,11 @@ export const TEST_DATABASE_URL = resolveTestDatabaseUrl();
 
 const EXPECTED_MIGRATIONS = readMigrationFiles({ migrationsFolder: MIGRATIONS_DIR }).length;
 
-const TRUNCATE_ALL_PUBLIC = `do $$
-declare tbls text;
-begin
-  select string_agg(format('%I.%I', schemaname, tablename), ', ')
-    into tbls
-    from pg_tables
-    where schemaname = 'public';
-  if tbls is not null then
-    execute 'truncate table ' || tbls || ' restart identity cascade';
-  end if;
-end $$;`;
+async function truncatePublicTables(handle: DbHandle): Promise<void> {
+  await handle.sql.unsafe(
+    "do $$ declare tbls text; begin select string_agg(format('%I.%I', schemaname, tablename), ', ') into tbls from pg_tables where schemaname = 'public'; if tbls is not null then execute 'truncate table ' || tbls || ' restart identity cascade'; end if; end $$;",
+  );
+}
 
 let schemaVerified = false;
 
@@ -43,7 +37,7 @@ export async function freshDb(): Promise<DbHandle> {
   const handle = connectDb(TEST_DATABASE_URL);
   if (schemaVerified) {
     try {
-      await handle.sql.unsafe(TRUNCATE_ALL_PUBLIC);
+      await truncatePublicTables(handle);
       return handle;
     } catch {
       schemaVerified = false;
@@ -63,7 +57,7 @@ export async function freshDb(): Promise<DbHandle> {
       select count(*)::int as n from pg_tables where schemaname = 'public'
     `) as unknown as [{ n: number }];
     if (migCount?.n === EXPECTED_MIGRATIONS && (pubCount?.n ?? 0) > 0) {
-      await handle.sql.unsafe(TRUNCATE_ALL_PUBLIC);
+      await truncatePublicTables(handle);
       schemaVerified = true;
       return handle;
     }
