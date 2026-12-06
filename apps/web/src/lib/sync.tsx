@@ -20,9 +20,11 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { api } from './api.js';
+import { api, ensureCsrf } from './api.js';
 import { applyAppearance, watchSystemMode } from './appearance.js';
 import { rememberLanguage, setLanguage } from '../i18n.js';
+import { flushHabitQueue } from './habits.js';
+import { flushNoteQueue } from './notes-offline.js';
 import { offlineEnabled, pruneOffline, readOffline, writeOffline } from './offline.js';
 import { useToast } from './toasts.js';
 
@@ -47,6 +49,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     return new SyncStore(
       {
         sync: async (request: SyncRequest) => {
+          if (offlineEnabled()) await ensureCsrf();
           const response = await api<SyncResponse>('POST', '/api/v1/sync', request);
           receivedServerResponse = true;
           // History is fetched separately from sync (which only retains recent completions).
@@ -75,6 +78,11 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let disposed = false;
     let stopLive: (() => void) | undefined;
+    const flushQueues = async (uid: string | undefined) => {
+      if (!uid) return;
+      await flushHabitQueue(uid, queryClient);
+      await flushNoteQueue(uid, queryClient);
+    };
     void (async () => {
       // Hydrate from the device before the first network round trip, when the setting is on.
       if (offlineEnabled()) {
@@ -86,12 +94,17 @@ export function SyncProvider({ children }: { children: ReactNode }) {
       await store.pull();
       const userId = store.state.user?.id;
       // A different user on this browser: their copy is not ours to keep.
-      if (userId) void pruneOffline(userId);
+      if (userId) {
+        await pruneOffline(userId);
+        void flushQueues(userId);
+      }
       if (disposed) return;
       stopLive = watchLiveChanges(
         () => store.pull(),
         () => {
-          void queryClient.invalidateQueries({ queryKey: ['habits'] });
+          void flushQueues(store.state.user?.id).then(() => {
+            void queryClient.invalidateQueries({ queryKey: ['habits'] });
+          });
         },
       );
     })();

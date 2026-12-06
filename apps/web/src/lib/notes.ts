@@ -293,9 +293,16 @@ export function noteLoadPhase(query: {
 export function noteExportAvailability(
   noteId: string,
   format: 'md' | 'docx' | 'pdf',
-  state: { dirty: boolean; saving: boolean; frozen?: boolean },
+  state: {
+    dirty: boolean;
+    saving: boolean;
+    frozen?: boolean;
+    offline?: boolean;
+    pendingSync?: boolean;
+  },
 ): { href: string | null; disabled: boolean } {
-  const ready = !state.dirty && !state.saving && !state.frozen;
+  const ready =
+    !state.dirty && !state.saving && !state.frozen && !state.offline && !state.pendingSync;
   return { href: ready ? noteExportPath(noteId, format) : null, disabled: !ready };
 }
 

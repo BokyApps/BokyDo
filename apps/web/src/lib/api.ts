@@ -1,6 +1,7 @@
 import { CSRF_HEADER, type ApiError as ApiErrorBody, type NotePatch } from '@bokydo/shared';
 
 let csrfToken: string | null = null;
+let csrfFlight: Promise<void> | null = null;
 
 export class ApiError extends Error {
   constructor(
@@ -10,6 +11,28 @@ export class ApiError extends Error {
   ) {
     super(code);
   }
+}
+
+export function hasCsrfToken(): boolean {
+  return csrfToken !== null;
+}
+
+/** True when a request failed before receiving an HTTP response (offline/network/fetch error). */
+export function isNetworkError(err: unknown): boolean {
+  return !(err instanceof ApiError);
+}
+
+/** Fetch `/api/v1/auth/session` once to populate `csrfToken` after a cold offline startup. */
+export async function ensureCsrf(): Promise<void> {
+  if (csrfToken) return;
+  if (!csrfFlight) {
+    csrfFlight = api<unknown>('GET', '/api/v1/auth/session')
+      .then(() => undefined)
+      .finally(() => {
+        csrfFlight = null;
+      });
+  }
+  return csrfFlight;
 }
 
 /**
@@ -88,4 +111,5 @@ export function uploadFile<T>(path: string, file: File): Promise<T> {
 
 export function clearCsrfToken(): void {
   csrfToken = null;
+  csrfFlight = null;
 }

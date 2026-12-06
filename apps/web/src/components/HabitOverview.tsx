@@ -1,26 +1,28 @@
-import type { HabitSummary, HabitsResponse } from '@bokydo/shared';
+import type { HabitSummary } from '@bokydo/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useTranslation } from 'react-i18next';
 import { Alert, Button } from './ui.js';
-import { api } from '../lib/api.js';
+import { todayIn } from '../lib/dates.js';
+import { checkInHabitOffline, habitsQueryOptions, usePendingHabitsCount } from '../lib/habits.js';
 import { errorMessage } from '../lib/messages.js';
-
-const queryKey = ['habits'];
-const pathFor = (id: string) => `/api/v1/habits/${encodeURIComponent(id)}`;
+import { usePreferences, useSyncState, useTimeZone } from '../lib/sync.js';
 
 export function HabitOverview({ onHide }: { onHide: () => void }) {
   const { t } = useTranslation();
   const client = useQueryClient();
-  const list = useQuery({
-    queryKey,
-    refetchInterval: 60_000,
-    queryFn: () => api<HabitsResponse>('GET', '/api/v1/habits'),
-  });
+  const userId = useSyncState().user?.id ?? null;
+  const prefs = usePreferences();
+  const today = todayIn(useTimeZone());
+  const pendingCount = usePendingHabitsCount();
+  const list = useQuery(habitsQueryOptions(userId, today, prefs.weekStart));
   const checkIn = useMutation({
+    networkMode: 'always',
     mutationFn: ({ id, date, completed }: { id: string; date: string; completed: boolean }) =>
-      api<{ habit: HabitSummary }>('PUT', `${pathFor(id)}/check-ins/${date}`, { completed }),
-    onSuccess: () => client.invalidateQueries({ queryKey }),
+      checkInHabitOffline(
+        { habitId: id, date, completed, userId, today, weekStart: prefs.weekStart },
+        client,
+      ),
   });
 
   return (
@@ -34,6 +36,14 @@ export function HabitOverview({ onHide }: { onHide: () => void }) {
             ↻
           </span>
           {t('habits.title', { defaultValue: 'Habits' })}
+          {pendingCount > 0 && (
+            <span
+              role="status"
+              className="rounded-full border border-line bg-surface px-2 py-0.5 text-xs font-normal text-muted"
+            >
+              {t('habits.waitingSync', { defaultValue: 'Waiting to sync' })}
+            </span>
+          )}
         </h2>
         <Button variant="ghost" className="px-2 py-1 text-xs" onClick={onHide}>
           {t('habits.hideOverview', { defaultValue: 'Hide habits' })}

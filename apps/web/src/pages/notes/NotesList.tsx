@@ -1,18 +1,20 @@
 import type { NoteState } from '@bokydo/shared';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Page, ViewHeader } from '../../components/ViewHeader.js';
 import { Alert, Button, Card, inputClass } from '../../components/ui.js';
 import { ApiError } from '../../lib/api.js';
+import { noteErrorMessage, notesKeys, type NoteListParams } from '../../lib/notes.js';
 import {
-  createNote,
-  fetchNotePage,
-  noteErrorMessage,
-  noteTagsQuery,
-  notesKeys,
-  type NoteListParams,
-} from '../../lib/notes.js';
+  createNoteOffline,
+  fetchNotePageOffline,
+  noteTagsQueryOffline,
+  useOfflineNoteConflicts,
+  usePendingNoteIds,
+} from '../../lib/notes-offline.js';
+import { useSyncState } from '../../lib/sync.js';
 import { useToast } from '../../lib/toasts.js';
 import { NoteBoard, useNoteOrder } from './NoteCard.js';
 
@@ -22,6 +24,9 @@ export function NotesList() {
   const { t } = useTranslation();
   const client = useQueryClient();
   const toast = useToast();
+  const userId = useSyncState().user?.id ?? null;
+  const pendingIds = usePendingNoteIds();
+  const offlineConflicts = useOfflineNoteConflicts();
 
   const [tab, setTab] = useState<NoteState>('active');
   const [tag, setTag] = useState<string | null>(null);
@@ -38,16 +43,19 @@ export function NotesList() {
 
   const list = useInfiniteQuery({
     queryKey: notesKeys.list(params),
-    queryFn: ({ pageParam }) => fetchNotePage(params, pageParam),
+    networkMode: 'always',
+    queryFn: ({ pageParam }) => fetchNotePageOffline(params, pageParam, userId),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
   });
-  const tags = useQuery(noteTagsQuery);
+  const tags = useQuery(noteTagsQueryOffline(userId));
 
   /** The note just created on the board: its card opens with the title focused. */
   const [focusId, setFocusId] = useState<string | null>(null);
   const create = useMutation({
-    mutationFn: (id: string) => createNote({ id, title: '', body: '', tags: [], pinned: false }),
+    networkMode: 'always',
+    mutationFn: (id: string) =>
+      createNoteOffline({ id, title: '', body: '', tags: [], pinned: false }, userId),
     onSuccess: async (_res, id) => {
       await client.invalidateQueries({ queryKey: notesKeys.lists() });
       setFocusId(id);
@@ -81,6 +89,7 @@ export function NotesList() {
   );
   const pinned = notes.filter((n) => n.pinned);
   const others = notes.filter((n) => !n.pinned);
+  const conflictIds = [...offlineConflicts.keys()];
 
   return (
     <Page wide>
@@ -90,11 +99,39 @@ export function NotesList() {
           defaultValue: 'Keep thoughts, links and files next to your tasks.',
         })}
         actions={
-          <Button onClick={newNote} busy={create.isPending}>
-            {t('notes.new', { defaultValue: 'New note' })}
-          </Button>
+          <div className="flex items-center gap-2">
+            {pendingIds.size > 0 && (
+              <span
+                role="status"
+                className="rounded-full border border-line bg-surface-alt px-2.5 py-0.5 text-xs text-muted"
+              >
+                {t('notes.waitingSync', { defaultValue: 'Waiting to sync' })}
+              </span>
+            )}
+            <Button onClick={newNote} busy={create.isPending}>
+              {t('notes.new', { defaultValue: 'New note' })}
+            </Button>
+          </div>
         }
       />
+      {conflictIds.length > 0 && (
+        <div className="mb-4">
+          <Alert tone="warning">
+            {t('notes.offlineConflictList', {
+              defaultValue: 'Some offline edits need conflict resolution:',
+            })}{' '}
+            {conflictIds.map((id, idx) => (
+              <span key={id}>
+                {idx > 0 ? ', ' : ''}
+                <Link to="/notes/$noteId" params={{ noteId: id }} className="font-medium underline">
+                  {notes.find((n) => n.id === id)?.title ||
+                    t('notes.untitled', { defaultValue: 'Untitled' })}
+                </Link>
+              </span>
+            ))}
+          </Alert>
+        </div>
+      )}
 
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div
