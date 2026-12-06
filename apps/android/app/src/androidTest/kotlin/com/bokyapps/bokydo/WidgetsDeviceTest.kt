@@ -53,6 +53,7 @@ class WidgetsDeviceTest : TestCase() {
             assertEquals(1, migrated.pendingCount())
             migrated.ensureAccountEpoch()
             assertTrue(migrated.pendingHabits(migrated.accountEpoch()!!).isEmpty())
+            assertNull(migrated.cachedNotes(migrated.accountEpoch()!!, "active"))
         } finally { migrated.close(); context.deleteDatabase(name) }
     }
 

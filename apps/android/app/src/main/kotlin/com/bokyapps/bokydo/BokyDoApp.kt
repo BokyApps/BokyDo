@@ -17,16 +17,17 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.bokyapps.bokydo.core.HabitSync
 import com.bokyapps.bokydo.core.AppState
 import com.bokyapps.bokydo.core.BokyDoClient
-import com.bokyapps.bokydo.core.ENTITY_TYPES
-import com.bokyapps.bokydo.core.Optimistic
-import com.bokyapps.bokydo.core.SNAPSHOT_KEYS
 import com.bokyapps.bokydo.core.DiscoveryCheck
+import com.bokyapps.bokydo.core.ENTITY_TYPES
 import com.bokyapps.bokydo.core.EventStream
+import com.bokyapps.bokydo.core.HabitSync
+import com.bokyapps.bokydo.core.NoteSync
+import com.bokyapps.bokydo.core.Optimistic
 import com.bokyapps.bokydo.core.PendingAuth
 import com.bokyapps.bokydo.core.RedirectResult
+import com.bokyapps.bokydo.core.SNAPSHOT_KEYS
 import com.bokyapps.bokydo.core.ServerAddress
 import com.bokyapps.bokydo.core.ServerException
 import com.bokyapps.bokydo.core.SignedOutException
@@ -64,6 +65,7 @@ class BokyDoApp : Application() {
     lateinit var store: SqliteStore
     lateinit var client: BokyDoClient
     lateinit var habits: HabitSync
+    lateinit var notes: NoteSync
     private val accountMutex = Mutex()
     lateinit var engine: SyncEngine
     lateinit var quickAddParser: QuickAddParser
@@ -86,6 +88,7 @@ class BokyDoApp : Application() {
         engine = SyncEngine(client, store)
         if (sessions.load() != null) store.ensureAccountEpoch()
         habits = HabitSync(store, { accountEpoch() }, client::call)
+        notes = NoteSync(store, { accountEpoch() }, client::call)
         // One sandbox for the web's own parsers (quick add and saved filters).
         val js = JsRuntime(this)
         quickAddParser = QuickAddParser(js)
@@ -196,14 +199,16 @@ class BokyDoApp : Application() {
     var lastState: AppState = AppState.EMPTY
         private set
 
-    /** What the screens show: the synced data with queued changes applied. Reads the database. */
+    /** What the screens show: the synced data with queued changes applied. Reads the database atomically. */
     fun appState(): AppState {
-        val account = accountEpoch() ?: return AppState.EMPTY
-        val state = Optimistic.apply(
-            AppState.decode(ENTITY_TYPES.associateWith { store.all(it) }, SNAPSHOT_KEYS.associateWith { store.snapshot(it) }),
-            store.pending(Int.MAX_VALUE),
-        )
-        if (accountEpoch() != account) return AppState.EMPTY
+        val state = store.readTransaction {
+            val account = accountEpoch() ?: return@readTransaction AppState.EMPTY
+            val decoded = Optimistic.apply(
+                AppState.decode(ENTITY_TYPES.associateWith { store.all(it) }, SNAPSHOT_KEYS.associateWith { store.snapshot(it) }),
+                store.pending(Int.MAX_VALUE),
+            )
+            if (accountEpoch() != account) AppState.EMPTY else decoded
+        }
         lastState = state
         return state
     }
@@ -235,6 +240,13 @@ class BokyDoApp : Application() {
                 syncingAccount = store.accountEpoch()
                 engine.sync()
                 habits.sync()
+                try {
+                    notes.sync("active")
+                } catch (e: SignedOutException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Older servers or transient note errors do not block core task/habit sync.
+                }
                 syncError.value = null
                 // Due dates and reminders may have changed: re-arm the next alarm.
                 ReminderAlarms.reschedule(this)

@@ -27,9 +27,9 @@ object Filters {
      * The engine's input: the query, the user's local "now" and everything the filter can read
      * (open tasks, projects, sections, people). Same rules as the web's `runFilterLocally`.
      */
-    fun request(s: AppState, query: String, now: Pair<String, String>): String {
+    fun request(s: AppState, query: String, now: Pair<String, String>, includeTasks: Boolean = true): String {
         val prefs = s.user?.prefs ?: Prefs("monday", "24h", "dmy", true)
-        val open = Views.openTasks(s)
+        val open = if (includeTasks) Views.openTasks(s) else emptyList()
         val members = s.members.groupBy { it.projectId }.filterValues { it.size > 1 }.keys
         return buildJsonObject {
             put("query", query)
@@ -39,7 +39,7 @@ object Filters {
             })
             put("weekStart", prefs.weekStart)
             put("dateOrder", prefs.dateFormat)
-            put("timeZone", s.user?.timeZone ?: "UTC")
+            put("timeZone", s.user?.prefs?.timezone ?: s.user?.timeZone ?: "UTC")
             put("userId", s.user?.id ?: "")
             putJsonArray("tasks") {
                 for (t in open) {
@@ -50,7 +50,6 @@ object Filters {
                             put("sectionId", t.sectionId?.let(::JsonPrimitive) ?: JsonNull)
                             put("parentId", t.parentId?.let(::JsonPrimitive) ?: JsonNull)
                             put("content", t.content)
-                            put("description", t.description)
                             put("priority", t.priority)
                             put(
                                 "due",
@@ -79,6 +78,7 @@ object Filters {
                             put("id", p.id)
                             put("name", p.name)
                             put("parentId", p.parentId?.let(::JsonPrimitive) ?: JsonNull)
+                            put("workspaceId", p.workspaceId?.let(::JsonPrimitive) ?: JsonNull)
                         },
                     )
                 }
@@ -100,6 +100,11 @@ object Filters {
                 }
             }
             putJsonArray("sharedProjectIds") { members.forEach { add(JsonPrimitive(it)) } }
+            putJsonArray("workspaces") {
+                for (w in s.workspaces.values) {
+                    add(buildJsonObject { put("id", w.id); put("name", w.name) })
+                }
+            }
         }.toString()
     }
 

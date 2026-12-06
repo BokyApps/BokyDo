@@ -24,14 +24,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.ViewWeek
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -67,6 +65,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -83,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bokyapps.bokydo.core.AppState
 import com.bokyapps.bokydo.core.Dates
+import com.bokyapps.bokydo.core.Ids
 import com.bokyapps.bokydo.core.QuickAdd
 import com.bokyapps.bokydo.core.Task
 import com.bokyapps.bokydo.core.TimeZones
@@ -103,6 +103,8 @@ sealed interface Route {
     data object Today : Route
     data object Upcoming : Route
     data object Habits : Route
+    data object Notes : Route
+    data class NoteDetail(val id: String) : Route
     data object Browse : Route
     data class Project(val id: String) : Route
     data class Board(val id: String) : Route
@@ -163,6 +165,8 @@ fun AppShell(
         Route.Today -> "Today"
         Route.Upcoming -> "Upcoming"
         Route.Habits -> "Habits"
+        Route.Notes -> "Notes"
+        is Route.NoteDetail -> "Note"
         Route.Browse -> "Browse"
         Route.Settings -> "Settings"
         Route.TimeZone -> "Time zone"
@@ -213,7 +217,9 @@ fun AppShell(
                             }
                         }) {
                             Icon(
-                                if (route is Route.Board) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.ViewWeek,
+                                painter = painterResource(
+                                    if (route is Route.Board) R.drawable.ic_view_list else R.drawable.ic_view_week,
+                                ),
                                 contentDescription = if (route is Route.Board) "List view" else "Board view",
                             )
                         }
@@ -236,7 +242,8 @@ fun AppShell(
             }
         },
         floatingActionButton = {
-            if (route != Route.Settings && route != Route.Habits && route !is Route.TaskDetail &&
+            if (route != Route.Settings && route != Route.Habits && route != Route.Notes &&
+                route !is Route.NoteDetail && route !is Route.TaskDetail &&
                 route != Route.Search && route != Route.Labels && route != Route.Filters && defaults != null
             ) {
                 FloatingActionButton(onClick = { adding = true }) { Icon(Icons.Filled.Add, contentDescription = "Add task") }
@@ -249,6 +256,13 @@ fun AppShell(
                 Route.Today -> TodayList(state, today, onOpenHabits = { go(Route.Habits) }) { go(Route.TaskDetail(it)) }
                 Route.Upcoming -> UpcomingList(state, today) { go(Route.TaskDetail(it)) }
                 Route.Habits -> HabitsScreen(state, today)
+                Route.Notes -> NotesScreen { go(Route.NoteDetail(it)) }
+                is Route.NoteDetail -> NoteDetailScreen(
+                    noteId = route.id,
+                    onOpenNote = { go(Route.NoteDetail(it)) },
+                    onOpenTask = { go(Route.TaskDetail(it)) },
+                    onBack = { stack = stack.dropLast(1) },
+                )
                 Route.Browse -> BrowseList(state) { go(it) }
                 is Route.Project -> ProjectList(state, route.id, today) { go(Route.TaskDetail(it)) }
                 is Route.Board -> BoardView(state, route.id, today) { go(Route.TaskDetail(it)) }
@@ -304,8 +318,8 @@ private fun TodayList(state: AppState, today: String, onOpenHabits: () -> Unit, 
     val lists = remember(state, today) { Views.today(state, today) }
     LazyColumn(contentPadding = PaddingValues(bottom = if (LocalCompact.current) 64.dp else 88.dp)) {
         if (lists.overdue.isEmpty() && lists.today.isEmpty()) item { Text("Nothing due today. Enjoy your day.", Modifier.padding(24.dp)) }
-        group("Overdue", lists.overdue, state, today, showProject = true, onOpen = onOpen)
-        group(Dates.describe(today, null, today, state.prefs()).label, lists.today, state, today, showProject = true, onOpen = onOpen)
+        group("Overdue", lists.overdue, state, today, showProject = true, keyPrefix = "overdue", onOpen = onOpen)
+        group(Dates.describe(today, null, today, state.prefs()).label, lists.today, state, today, showProject = true, keyPrefix = "today", onOpen = onOpen)
         item(key = "habits-overview") { HabitOverview(state, today, "today", onOpenHabits) }
     }
 }
@@ -319,8 +333,8 @@ private fun UpcomingList(state: AppState, today: String, onOpen: (String) -> Uni
     val overdue = remember(state, today) { Views.today(state, today).overdue }
     if (days.isEmpty() && overdue.isEmpty()) return Empty("Nothing scheduled for the next two weeks.")
     LazyColumn(contentPadding = PaddingValues(bottom = if (LocalCompact.current) 64.dp else 88.dp)) {
-        group("Overdue", overdue, state, today, showProject = true, onOpen = onOpen)
-        for ((day, tasks) in days) group(Dates.describe(day, null, today, state.prefs()).label, tasks, state, today, showProject = true, onOpen = onOpen)
+        group("Overdue", overdue, state, today, showProject = true, keyPrefix = "overdue", onOpen = onOpen)
+        for ((day, tasks) in days) group(Dates.describe(day, null, today, state.prefs()).label, tasks, state, today, showProject = true, keyPrefix = day, onOpen = onOpen)
     }
 }
 
@@ -333,7 +347,7 @@ private fun ProjectList(state: AppState, projectId: String, today: String, showH
         if (empty) item { Text("No tasks here yet. Tap + to add one.", Modifier.padding(24.dp)) }
         for ((section, tasks) in groups) {
             if (section == null && tasks.isEmpty()) continue
-            group(section?.name ?: "", tasks, state, today, showProject = false, showEmpty = section != null, onOpen = onOpen)
+            group(section?.name ?: "", tasks, state, today, showProject = false, showEmpty = section != null, keyPrefix = section?.id ?: "none", onOpen = onOpen)
         }
         if (showHabits) item(key = "habits-overview") { HabitOverview(state, today, "inbox", onOpenHabits) }
     }
@@ -360,6 +374,9 @@ private fun BrowseList(state: AppState, open: (Route) -> Unit) {
             Text("Habits", Modifier.fillMaxWidth().clickable { open(Route.Habits) }.padding(16.dp))
         }
         item {
+            Text("Notes", Modifier.fillMaxWidth().clickable { open(Route.Notes) }.padding(16.dp))
+        }
+        item {
             Text("Filters", Modifier.fillMaxWidth().clickable { open(Route.Filters) }.padding(16.dp))
         }
         item {
@@ -382,12 +399,16 @@ private fun LazyListScope.group(
     today: String,
     showProject: Boolean,
     showEmpty: Boolean = false,
+    keyPrefix: String = title,
     onOpen: (String) -> Unit,
 ) {
     if (tasks.isEmpty() && !showEmpty) return
-    if (title.isNotEmpty()) item(key = "h:$title") { Header(title) }
-    items(tasks, key = { it.id }) { TaskRow(it, state, today, showProject, onOpen) }
+    if (title.isNotEmpty()) item(key = "h:$keyPrefix") { Header(title) }
+    items(tasks, key = { "$keyPrefix:${it.id}" }) { TaskRow(it, state, today, showProject, onOpen) }
 }
+
+private fun AppState.canWriteTask(task: Task): Boolean =
+    projects[task.projectId]?.let { it.writable && !it.isArchived } ?: false
 
 @Composable
 fun Header(text: String) {
@@ -412,6 +433,7 @@ fun TaskRow(task: Task, state: AppState, today: String, showProject: Boolean, on
     val prefs = state.prefs()
     val subtasks = remember(state, task.id) { Views.children(state, task.id) }
     val compact = LocalCompact.current
+    val canWrite = state.canWriteTask(task)
     Row(
         Modifier.fillMaxWidth().clickable { onOpen(task.id) }
             .padding(horizontal = 4.dp, vertical = if (compact) 0.dp else 2.dp),
@@ -419,8 +441,9 @@ fun TaskRow(task: Task, state: AppState, today: String, showProject: Boolean, on
     ) {
         Checkbox(
             checked = task.isCompleted,
+            enabled = canWrite,
             onCheckedChange = { done ->
-                app.send(if (done) "task_complete" else "task_uncomplete", task.id)
+                if (canWrite) app.send(if (done) "task_complete" else "task_uncomplete", task.id)
             },
             colors = CheckboxDefaults.colors(uncheckedColor = priorityColor(task.priority)),
             modifier = Modifier.semantics {
@@ -479,14 +502,27 @@ private fun TaskDetailScreen(state: AppState, taskId: String, today: String, onO
         return
     }
     val project = state.projects[task.projectId]
-    val writable = project?.writable ?: false
+    val canWrite = project != null && project.writable && !project.isArchived
+    val canComment = project != null && project.canComment && !project.isArchived
+    val canModerate = project != null && project.canModerate
     val prefs = state.prefs()
     val subtasks = remember(state, task.id) { Views.children(state, task.id) }
     val parent = task.parentId?.let { state.tasks[it] }
+    val depth = remember(state.tasks, task.id, task.parentId) {
+        var d = 0
+        var cur = task.parentId
+        val seen = mutableSetOf(task.id)
+        while (cur != null && seen.add(cur) && d < 10) {
+            d++
+            cur = state.tasks[cur]?.parentId
+        }
+        d
+    }
 
     var content by remember(task.id, task.content) { mutableStateOf(task.content) }
     var description by remember(task.id, task.description) { mutableStateOf(task.description) }
     var priority by remember(task.id, task.priority) { mutableStateOf(task.priority) }
+    var newSubtask by remember(task.id) { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf(false) }
     var editingLabels by remember { mutableStateOf(false) }
     var savedNote by remember { mutableStateOf<String?>(null) }
@@ -494,7 +530,7 @@ private fun TaskDetailScreen(state: AppState, taskId: String, today: String, onO
     val contentOk = content.trim().isNotBlank() && content.trim().length <= 1000 && description.length <= 16000
 
     fun save() {
-        if (!writable || !dirty || !contentOk) return
+        if (!canWrite || !dirty || !contentOk) return
         scope.launch {
             val args = buildJsonObject {
                 put("id", task.id)
@@ -511,7 +547,7 @@ private fun TaskDetailScreen(state: AppState, taskId: String, today: String, onO
      * Take a label off the task; the change shows at once and goes to the server with the rest.
      */
     fun setLabels(labels: List<String>) {
-        if (!writable) return
+        if (!canWrite) return
         app.sendAll(
             listOf(
                 "task_update" to buildJsonObject {
@@ -529,7 +565,10 @@ private fun TaskDetailScreen(state: AppState, taskId: String, today: String, onO
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
                 checked = task.isCompleted,
-                onCheckedChange = { done -> app.send(if (done) "task_complete" else "task_uncomplete", task.id) },
+                enabled = canWrite,
+                onCheckedChange = { done ->
+                    if (canWrite) app.send(if (done) "task_complete" else "task_uncomplete", task.id)
+                },
                 modifier = Modifier.semantics { contentDescription = (if (task.isCompleted) "Reopen " else "Complete ") + task.content },
             )
             Text(
@@ -544,7 +583,7 @@ private fun TaskDetailScreen(state: AppState, taskId: String, today: String, onO
             value = content,
             onValueChange = { content = it.take(1000); savedNote = null },
             label = { Text("Task name") },
-            enabled = writable && !task.isCompleted,
+            enabled = canWrite && !task.isCompleted,
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -552,7 +591,7 @@ private fun TaskDetailScreen(state: AppState, taskId: String, today: String, onO
             value = description,
             onValueChange = { description = it.take(16000); savedNote = null },
             label = { Text("Description") },
-            enabled = writable && !task.isCompleted,
+            enabled = canWrite && !task.isCompleted,
             minLines = 2,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -560,9 +599,9 @@ private fun TaskDetailScreen(state: AppState, taskId: String, today: String, onO
             Text("Priority", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 4.dp))
             for (p in 1..4) {
                 if (p == priority) {
-                    Button(enabled = writable, onClick = { priority = p; savedNote = null }) { Text("P$p") }
+                    Button(enabled = canWrite, onClick = { priority = p; savedNote = null }) { Text("P$p") }
                 } else {
-                    androidx.compose.material3.OutlinedButton(enabled = writable, onClick = { priority = p; savedNote = null }) { Text("P$p") }
+                    androidx.compose.material3.OutlinedButton(enabled = canWrite, onClick = { priority = p; savedNote = null }) { Text("P$p") }
                 }
             }
         }
@@ -573,35 +612,67 @@ private fun TaskDetailScreen(state: AppState, taskId: String, today: String, onO
                 color = toneColor(Dates.describe(it.date, it.time, today, prefs).tone),
             )
         }
-        if (task.labels.isNotEmpty() || writable) {
+        if (task.labels.isNotEmpty() || canWrite) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (l in task.labels) {
-                    AssistChip(onClick = { editingLabels = true }, label = { Text("@$l") })
+                    AssistChip(enabled = canWrite, onClick = { if (canWrite) editingLabels = true }, label = { Text("@$l") })
                 }
-                if (writable) {
+                if (canWrite) {
                     AssistChip(onClick = { editingLabels = true }, label = { Text("+ Label") })
                 }
             }
         }
-        if (!writable) {
+        if (!canWrite) {
             Text("Read-only: you can view this project but not change it.", style = MaterialTheme.typography.bodySmall)
         }
         savedNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(enabled = writable && dirty && contentOk, onClick = { save() }) { Text("Save") }
+            Button(enabled = canWrite && dirty && contentOk, onClick = { save() }) { Text("Save") }
             androidx.compose.material3.OutlinedButton(
-                enabled = writable,
+                enabled = canWrite,
                 onClick = { confirmDelete = true },
             ) { Text("Delete") }
         }
-        if (subtasks.isNotEmpty()) {
-            Text("Sub-tasks (${subtasks.count { it.isCompleted }}/${subtasks.size})", style = MaterialTheme.typography.titleSmall)
-            for (sub in subtasks) TaskRow(sub, state, today, showProject = false, onOpen = onOpen)
-        } else if (task.parentId == null) {
-            Text("No sub-tasks. Add one from quick add with this task open? (Sub-task creation lands with the board slice.)", style = MaterialTheme.typography.bodySmall)
+        Text("Sub-tasks (${subtasks.count { it.isCompleted }}/${subtasks.size})", style = MaterialTheme.typography.titleSmall)
+        for (sub in subtasks) TaskRow(sub, state, today, showProject = false, onOpen = onOpen)
+        if (canWrite && !task.isCompleted && depth < 4) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = newSubtask,
+                    onValueChange = { newSubtask = it.take(1000) },
+                    label = { Text("Add sub-task") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    enabled = newSubtask.isNotBlank(),
+                    onClick = {
+                        val subTrimmed = newSubtask.trim()
+                        if (subTrimmed.isEmpty()) return@Button
+                        app.sendAll(
+                            listOf(
+                                "task_add" to buildJsonObject {
+                                    put("id", Ids.newId())
+                                    put("projectId", task.projectId)
+                                    task.sectionId?.let { put("sectionId", it) }
+                                    put("parentId", task.id)
+                                    put("content", subTrimmed)
+                                },
+                            ),
+                        )
+                        newSubtask = ""
+                    },
+                ) { Text("Add") }
+            }
+        } else if (subtasks.isEmpty() && depth >= 4) {
+            Text("Maximum sub-task depth reached.", style = MaterialTheme.typography.bodySmall)
         }
         HorizontalDivider()
-        CommentsSection(state, task.id, writable && !(project?.isArchived ?: false))
+        CommentsSection(state, task.id, canComment = canComment, canModerate = canModerate)
     }
 
     if (confirmDelete) {
@@ -728,7 +799,7 @@ private fun QuickAddSheet(
             return@LaunchedEffect
         }
         delay(40)
-        val now = QuickAdd.localNow(state.user?.timeZone ?: "UTC")
+        val now = QuickAdd.localNow(state.user?.prefs?.timezone ?: state.user?.timeZone ?: "UTC")
         val json = app.quickAddParser.parse(QuickAdd.input(text, state, defaultProjectId, now, disabled))
         parsed = json?.let { QuickAdd.parseResult(it, text) } ?: QuickAdd.Parsed.plain(text)
         parsedFor = text
@@ -739,7 +810,7 @@ private fun QuickAddSheet(
         // Parse once more if the last keystroke hasn't been parsed yet.
         scope.launch {
             val current = if (parsedFor == text) parsed else {
-                val now = QuickAdd.localNow(state.user?.timeZone ?: "UTC")
+                val now = QuickAdd.localNow(state.user?.prefs?.timezone ?: state.user?.timeZone ?: "UTC")
                 app.quickAddParser.parse(QuickAdd.input(text, state, defaultProjectId, now, disabled))
                     ?.let { QuickAdd.parseResult(it, text) } ?: QuickAdd.Parsed.plain(text)
             }

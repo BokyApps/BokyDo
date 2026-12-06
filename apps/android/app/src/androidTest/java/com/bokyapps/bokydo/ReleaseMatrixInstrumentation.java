@@ -203,7 +203,7 @@ public class ReleaseMatrixInstrumentation extends Instrumentation {
         waitFor(n -> text(n, progress), "confirmed habit progress").recycle();
         step("habit widget check-in, progress and redraw");
         clickNode(waitFor(n -> text(n, "Habits") && !String.valueOf(n.getClassName()).contains("Button") && clickable(n), "habit widget header"));
-        waitFor(n -> text(n, "Manage habits"), "native Habits screen").recycle();
+        waitFor(n -> text(n, "Add habit"), "native Habits screen").recycle();
         step("widget-to-native Habits navigation");
         verifyWidgetOpenApp("Habits");
         step("all three widgets open the main app without opening task entry");
@@ -275,7 +275,7 @@ public class ReleaseMatrixInstrumentation extends Instrumentation {
         selectWidget("Habits");
         waitFor(n -> checkboxMatches(n, "Daily widget habit", true), "retained habit widget check-in").recycle();
         clickNode(waitFor(n -> text(n, "Habits") && !String.valueOf(n.getClassName()).contains("Button") && clickable(n), "habit widget header"));
-        waitFor(n -> text(n, "Manage habits"), "retained sign-in").recycle();
+        waitFor(n -> text(n, "Add habit"), "retained sign-in").recycle();
         clickNavigation("Today");
         clickScrolled("Manage habits");
         waitFor(n -> checkboxMatches(n, "Today: Weekly widget habit", true), "retained native habit check-in").recycle();

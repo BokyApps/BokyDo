@@ -105,8 +105,8 @@ After signing in, long-press the home screen and choose Widgets → BokyDo. **Bo
 asks for Inbox, Today (including overdue), Upcoming (the next two weeks), or a specific project.
 Add multiple instances for different lists. Tap a task to open its details or its checkbox to
 complete it; the header opens its list and + starts an addition there. **BokyDo habits** shows
-personal daily/weekly habits and today's check-ins. Its header opens Browse → Habits in the app.
-Manage habits opens the web tracker for creation and editing.
+personal daily/weekly habits and today's check-ins. Its header opens Browse → Habits in the app,
+where habits can be created, edited, deleted, and tracked directly on Android.
 
 From 0.1.5, task widgets reserve space for the add-task icon even with a long project name.
 Every widget has a small BokyDo logo button that opens the main Today screen without opening

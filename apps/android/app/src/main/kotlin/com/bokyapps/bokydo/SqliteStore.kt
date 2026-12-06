@@ -4,19 +4,23 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import com.bokyapps.bokydo.core.HabitStore
-import com.bokyapps.bokydo.core.HabitCheckIn
-import com.bokyapps.bokydo.core.HabitsResponse
 import com.bokyapps.bokydo.core.Command
 import com.bokyapps.bokydo.core.ENTITY_TYPES
+import com.bokyapps.bokydo.core.HabitCheckIn
+import com.bokyapps.bokydo.core.HabitStore
+import com.bokyapps.bokydo.core.HabitsResponse
 import com.bokyapps.bokydo.core.Json
 import com.bokyapps.bokydo.core.LocalStore
+import com.bokyapps.bokydo.core.NoteDetail
+import com.bokyapps.bokydo.core.NoteStore
+import com.bokyapps.bokydo.core.NoteSummary
 import com.bokyapps.bokydo.core.Rejection
 import com.bokyapps.bokydo.core.SyncResponse
 import com.bokyapps.bokydo.core.id
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -28,14 +32,26 @@ import kotlinx.serialization.json.JsonObject
  * which the unit tests pin down. Plain SQLite rather than Room: no annotation processing in the
  * build, and screens read the state into memory like the web app does (ADR 0010).
  */
-class SqliteStore(context: Context, databaseName: String = "bokydo.db") : LocalStore, HabitStore {
-    private val helper = object : SQLiteOpenHelper(context, databaseName, null, 2) {
+class SqliteStore(context: Context, databaseName: String = "bokydo.db") : LocalStore, HabitStore, NoteStore {
+    private val helper = object : SQLiteOpenHelper(context, databaseName, null, 3) {
         private fun createHabitTables(db: SQLiteDatabase) {
             db.execSQL("create table if not exists habit_cache (owner text primary key, json text not null)")
             db.execSQL("create table if not exists habit_queue (seq integer primary key autoincrement, uuid text not null unique, owner text not null, habit_id text not null, date text not null, completed integer not null)")
         }
+
+        private fun createNoteTables(db: SQLiteDatabase) {
+            db.execSQL("create table if not exists note_list_cache (owner text not null, state text not null, json text not null, primary key (owner, state))")
+            db.execSQL("create table if not exists note_detail_cache (owner text not null, id text not null, json text not null, updated_at integer not null, primary key (owner, id))")
+        }
+
+        override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
+            db.enableWriteAheadLogging()
+        }
+
         override fun onCreate(db: SQLiteDatabase) {
             createHabitTables(db)
+            createNoteTables(db)
             db.execSQL("create table entities (type text not null, id text not null, json text not null, primary key (type, id))")
             db.execSQL("create table snapshots (name text primary key, json text not null)")
             db.execSQL("create table meta (key text primary key, value text not null)")
@@ -45,6 +61,7 @@ class SqliteStore(context: Context, databaseName: String = "bokydo.db") : LocalS
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             if (oldVersion < 2) createHabitTables(db)
+            if (oldVersion < 3) createNoteTables(db)
         }
     }
 
@@ -54,6 +71,17 @@ class SqliteStore(context: Context, databaseName: String = "bokydo.db") : LocalS
 
     private fun changed() {
         _version.update { it + 1 }
+    }
+
+    /** Run multi-table reads against one consistent WAL snapshot (never interleaved mid-apply/clear). */
+    fun <T> readTransaction(block: () -> T): T {
+        val db = helper.readableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            return block()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     override fun cursor(): String? =
@@ -85,7 +113,7 @@ class SqliteStore(context: Context, databaseName: String = "bokydo.db") : LocalS
 
     override fun apply(response: SyncResponse, sent: List<Command>) {
         val db = helper.writableDatabase
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             if (response.fullSync) db.delete("entities", null, null)
             for ((type, list) in response.entities) {
@@ -172,9 +200,11 @@ class SqliteStore(context: Context, databaseName: String = "bokydo.db") : LocalS
 
     override fun clear() {
         val db = helper.writableDatabase
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
-            for (t in listOf("entities", "snapshots", "meta", "queue", "rejections", "habit_cache", "habit_queue")) db.delete(t, null, null)
+            for (t in listOf("entities", "snapshots", "meta", "queue", "rejections", "habit_cache", "habit_queue", "note_list_cache", "note_detail_cache")) {
+                db.delete(t, null, null)
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -226,18 +256,20 @@ class SqliteStore(context: Context, databaseName: String = "bokydo.db") : LocalS
         helper.writableDatabase.execSQL("insert or ignore into meta (key,value) values ('accountEpoch',?)", arrayOf(java.util.UUID.randomUUID().toString()))
     }
 
-    private fun habitWrite(owner: String, write: (SQLiteDatabase) -> Unit) {
+    private fun accountWrite(owner: String, write: (SQLiteDatabase) -> Unit) {
         val db = helper.writableDatabase
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             if (accountEpoch() != owner) return
             write(db)
             db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        } finally {
+            db.endTransaction()
+        }
         changed()
     }
 
-    fun enqueueForAccount(owner: String, command: Command) = habitWrite(owner) { db ->
+    fun enqueueForAccount(owner: String, command: Command) = accountWrite(owner) { db ->
         db.insertOrThrow("queue", null, ContentValues().apply {
             put("uuid", command.uuid)
             put("type", command.type)
@@ -252,7 +284,7 @@ class SqliteStore(context: Context, databaseName: String = "bokydo.db") : LocalS
         }
     }
 
-    override fun saveHabits(owner: String, response: HabitsResponse) = habitWrite(owner) { db ->
+    override fun saveHabits(owner: String, response: HabitsResponse) = accountWrite(owner) { db ->
         db.insertWithOnConflict("habit_cache", null, ContentValues().apply {
             put("owner", owner)
             put("json", Json.encodeToString(HabitsResponse.serializer(), response))
@@ -266,7 +298,7 @@ class SqliteStore(context: Context, databaseName: String = "bokydo.db") : LocalS
         }
     }
 
-    override fun enqueueHabit(owner: String, change: HabitCheckIn) = habitWrite(owner) { db ->
+    override fun enqueueHabit(owner: String, change: HabitCheckIn) = accountWrite(owner) { db ->
         db.insertOrThrow("habit_queue", null, ContentValues().apply {
             put("uuid", change.uuid)
             put("owner", owner)
@@ -276,8 +308,12 @@ class SqliteStore(context: Context, databaseName: String = "bokydo.db") : LocalS
         })
     }
 
-    override fun acknowledgeHabit(owner: String, uuid: String) = habitWrite(owner) { db ->
+    override fun acknowledgeHabit(owner: String, uuid: String) = accountWrite(owner) { db ->
         db.delete("habit_queue", "owner = ? and uuid = ?", arrayOf(owner, uuid))
+    }
+
+    override fun clearHabitPending(owner: String, habitId: String) = accountWrite(owner) { db ->
+        db.delete("habit_queue", "owner = ? and habit_id = ?", arrayOf(owner, habitId))
     }
 
     override fun habitError(owner: String): String? {
@@ -287,9 +323,94 @@ class SqliteStore(context: Context, databaseName: String = "bokydo.db") : LocalS
         }
     }
 
-    override fun setHabitError(owner: String, message: String?) = habitWrite(owner) { db ->
+    override fun setHabitError(owner: String, message: String?) = accountWrite(owner) { db ->
         if (message == null) db.delete("meta", "key = 'habitError'", null)
         else db.execSQL("insert or replace into meta (key,value) values ('habitError',?)", arrayOf(message))
     }
 
+    override fun cachedNotes(owner: String, state: String): List<NoteSummary>? {
+        if (accountEpoch() != owner) return null
+        return helper.readableDatabase.rawQuery(
+            "select json from note_list_cache where owner = ? and state = ?",
+            arrayOf(owner, state),
+        ).use {
+            if (it.moveToFirst()) {
+                Json.decodeFromString(ListSerializer(NoteSummary.serializer()), it.getString(0))
+            } else {
+                null
+            }
+        }
+    }
+
+    override fun saveNotes(owner: String, state: String, notes: List<NoteSummary>) = accountWrite(owner) { db ->
+        db.insertWithOnConflict(
+            "note_list_cache",
+            null,
+            ContentValues().apply {
+                put("owner", owner)
+                put("state", state)
+                put("json", Json.encodeToString(ListSerializer(NoteSummary.serializer()), notes))
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    override fun cachedNoteDetail(owner: String, noteId: String): NoteDetail? {
+        if (accountEpoch() != owner) return null
+        return helper.readableDatabase.rawQuery(
+            "select json from note_detail_cache where owner = ? and id = ?",
+            arrayOf(owner, noteId),
+        ).use {
+            if (it.moveToFirst()) Json.decodeFromString(NoteDetail.serializer(), it.getString(0)) else null
+        }
+    }
+
+    override fun saveNoteDetail(owner: String, note: NoteDetail) = accountWrite(owner) { db ->
+        db.insertWithOnConflict(
+            "note_detail_cache",
+            null,
+            ContentValues().apply {
+                put("owner", owner)
+                put("id", note.id)
+                put("json", Json.encodeToString(NoteDetail.serializer(), note))
+                put("updated_at", System.currentTimeMillis())
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    override fun deleteCachedNote(owner: String, noteId: String) = accountWrite(owner) { db ->
+        db.delete("note_detail_cache", "owner = ? and id = ?", arrayOf(owner, noteId))
+        db.rawQuery("select state, json from note_list_cache where owner = ?", arrayOf(owner)).use { cur ->
+            while (cur.moveToNext()) {
+                val st = cur.getString(0)
+                val list = Json.decodeFromString(ListSerializer(NoteSummary.serializer()), cur.getString(1))
+                val filtered = list.filterNot { it.id == noteId }
+                if (filtered.size != list.size) {
+                    db.insertWithOnConflict(
+                        "note_list_cache",
+                        null,
+                        ContentValues().apply {
+                            put("owner", owner)
+                            put("state", st)
+                            put("json", Json.encodeToString(ListSerializer(NoteSummary.serializer()), filtered))
+                        },
+                        SQLiteDatabase.CONFLICT_REPLACE,
+                    )
+                }
+            }
+        }
+    }
+
+    override fun noteError(owner: String): String? {
+        if (accountEpoch() != owner) return null
+        return helper.readableDatabase.rawQuery("select value from meta where key = 'noteError'", null).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }
+
+    override fun setNoteError(owner: String, message: String?) = accountWrite(owner) { db ->
+        if (message == null) db.delete("meta", "key = 'noteError'", null)
+        else db.execSQL("insert or replace into meta (key,value) values ('noteError',?)", arrayOf(message))
+    }
 }
