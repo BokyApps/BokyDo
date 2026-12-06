@@ -5,6 +5,7 @@ import {
   type PublicSettings,
   type SessionInfo,
   type SetupStatus,
+  type UpdateStatus,
 } from '@bokydo/shared';
 import { QueryClient, queryOptions } from '@tanstack/react-query';
 import { api, ApiError } from './api.js';
@@ -46,4 +47,9 @@ export const setupQuery = queryOptions({
 export const adminSettingsQuery = queryOptions({
   queryKey: ['admin', 'settings'],
   queryFn: () => api<PublicSettings>('GET', '/api/v1/admin/settings'),
+});
+
+export const adminUpdatesQuery = queryOptions({
+  queryKey: ['admin', 'updates'],
+  queryFn: () => api<UpdateStatus>('GET', '/api/v1/admin/updates'),
 });

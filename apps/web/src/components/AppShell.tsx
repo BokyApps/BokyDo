@@ -1,4 +1,5 @@
 import { NotificationBell } from './Notifications.js';
+import { AdminUpdateBanner } from './AdminUpdateBanner.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Outlet, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
@@ -154,6 +155,7 @@ function Layout() {
           <UserMenu onShortcuts={() => setHelpOpen(true)} />
         </div>
       </header>
+      <AdminUpdateBanner />
       <div className="relative flex min-h-0 flex-1">
         {sidebarOpen && (
           <>

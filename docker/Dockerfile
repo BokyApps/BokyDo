@@ -68,10 +68,17 @@ RUN printf 'deb https://security.debian.org/debian-security trixie-security main
 # ---- runtime -------------------------------------------------------------------------------------
 # Distroless: no shell, no package manager, runs as uid 65532.
 FROM runtime-base AS runtime
+ARG BOKYDO_VERSION=0.1.0
+ARG BOKYDO_REVISION=dev
+LABEL org.opencontainers.image.source="https://github.com/BokyApps/BokyDo" \
+      org.opencontainers.image.title="BokyDo" \
+      org.opencontainers.image.version="${BOKYDO_VERSION}" \
+      org.opencontainers.image.revision="${BOKYDO_REVISION}"
 COPY --from=runtime-security /runtime-security/ /
 WORKDIR /app
 ENV NODE_ENV=production
 ENV BOKYDO_FONT_DIR=/app/fonts
+ENV BOKYDO_REVISION=${BOKYDO_REVISION}
 COPY --from=build /out/package.json ./package.json
 COPY --from=build /out/node_modules ./node_modules
 COPY --from=build /src/apps/server/dist ./dist

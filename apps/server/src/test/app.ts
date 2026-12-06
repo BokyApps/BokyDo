@@ -2,7 +2,7 @@ import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from 'fas
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { buildApp } from '../app.js';
+import { buildApp, type AppDeps } from '../app.js';
 import type { OutgoingEmail } from '../email/mailer.js';
 import type { DbHandle } from '../db/client.js';
 import { newId } from '../db/ids.js';
@@ -30,9 +30,11 @@ export async function testApp(
     importFetch?: OutboundFetch;
     /** Injected clock for the Todoist importer's completed-task windows (tests only). */
     importNow?: () => Date;
-    noteUploadQuota?: NonNullable<Parameters<typeof buildApp>[0]['noteUploadQuota']>;
-    configureForTest?: NonNullable<Parameters<typeof buildApp>[0]['configureForTest']>;
-    logger?: Parameters<typeof buildApp>[0]['logger'];
+    noteUploadQuota?: NonNullable<AppDeps['noteUploadQuota']>;
+    updateFetch?: OutboundFetch;
+    updateConfig?: AppDeps['updateConfig'];
+    configureForTest?: NonNullable<AppDeps['configureForTest']>;
+    logger?: AppDeps['logger'];
   } = {},
 ): Promise<TestApp> {
   const db = await freshDb();
@@ -48,6 +50,8 @@ export async function testApp(
     ...(opts.importFetch ? { importFetch: opts.importFetch } : {}),
     ...(opts.importNow ? { importNow: opts.importNow } : {}),
     ...(opts.noteUploadQuota ? { noteUploadQuota: opts.noteUploadQuota } : {}),
+    ...(opts.updateFetch ? { updateFetch: opts.updateFetch } : {}),
+    ...(opts.updateConfig ? { updateConfig: opts.updateConfig } : {}),
     ...(opts.configureForTest ? { configureForTest: opts.configureForTest } : {}),
     secretsDir: dataDir,
     onRestored: () => undefined,
