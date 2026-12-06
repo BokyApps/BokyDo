@@ -11,13 +11,15 @@ allowBuilds:
   '@swc/core': false
 # Don't install versions published less than 7 days ago (time for hijacked releases to be caught).
 minimumReleaseAge: 10080
-# Exact security fixes for GHSA-3g3m-2fjr-6pw4 / GHSA-g3hv-75wg-m249.
-# Published 2026-10-27; keep the normal age gate for every other release.
+# Exact security fixes for cross-spawn, glob, minimatch advisories (published late Nov 2026).
+# Keep the 7-day age gate for every other release.
 minimumReleaseAgeExclude:
-  - glob@14.0.2
-  - minimatch@11.0.1
+  - cross-spawn@7.1.1
+  - glob@14.0.6
+  - minimatch@11.0.10
   # Required by those exact patched versions.
-  - '@isaacs/nonrecursive-glob-match@1.0.1'
+  - '@isaacs/nonrecursive-glob-match@1.1.0'
+  - brace-expansion@5.1.2
   - path-scurry@3.0.0
 # Transitive deps may only come from the registry (no git/tarball URLs).
 blockExoticSubdeps: true
@@ -29,9 +31,14 @@ trustPolicyIgnoreAfter: 43200
 strictPeerDependencies: true
 
 overrides:
-  # AbortSignal cancellation bypass and globparts amplification; no older-branch fixes.
-  glob: 14.0.2
-  minimatch: 11.0.1
+  # GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f (and older branches stay patched)
+  cross-spawn: 7.1.1
+  # GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c
+  glob: 14.0.6
+  # GHSA-c859-jr93-m5j4, GHSA-cf2h-pxjq-68xw / CVE-2026-140008 / GHSA-3924-r96c-gp9w
+  minimatch: 11.0.10
+  # GHSA-37g9-w4hg-h9qr
+  ws: 8.23.0
   # drizzle-kit → @esbuild-kit pins esbuild 0.18 (GHSA-67mh-4wv8-2f99). Dev-only, but keep audits clean.
   '@esbuild-kit/core-utils>esbuild': ^0.25.0
   # F-029 (GHSA-68fv-2mgg-jv7q): Vite/PostCSS pin 1.2.1. Build-time only; keep audits clean.

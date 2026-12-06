@@ -34,3 +34,40 @@ When **Pull & update now** is clicked:
 1. BokyDo optionally creates an encrypted pre-update backup (`backups.passphrase` required).
 2. BokyDo sends a signed POST request with the exact pinned `imageRef` (`...@sha256:...`).
 3. `updater.mjs` verifies the bearer token via `crypto.timingSafeEqual`, checks the repository prefix and digest, pulls the image, renames and stops the old container, recreates it with the exact same mounts/env/networks, polls healthcheck up to 45s, and automatically rolls back to the previous container if startup or health checks fail.
+
+### Example `compose.updater.yml` overlay
+
+Create an explicit token file (`chmod 600 updater.token`) generated with `openssl rand -hex 32`, save the overlay below next to `compose.yml`, and start with `docker compose -f compose.yml -f compose.updater.yml up -d`:
+
+```yaml
+services:
+  app:
+    environment:
+      BOKYDO_UPDATER_URL: http://updater:9090/v1/update
+      BOKYDO_UPDATER_TOKEN_FILE: /run/secrets/updater_token
+    secrets:
+      - updater_token
+
+  updater:
+    image: node:22-bookworm-slim
+    command: ['node', '/opt/updater/updater.mjs']
+    read_only: true
+    security_opt: ['no-new-privileges:true']
+    environment:
+      UPDATER_TOKEN_FILE: /run/secrets/updater_token
+      BOKYDO_APP_CONTAINER: bokydo-app-1
+      DOCKER_SOCKET: /var/run/docker.sock
+    volumes:
+      - ./docker/updater/updater.mjs:/opt/updater/updater.mjs:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    secrets:
+      - updater_token
+    networks: [egress]
+    restart: unless-stopped
+
+secrets:
+  updater_token:
+    file: ./updater.token
+```
+
+Alternatively, configure the URL and token in **Settings → Administration → Updates → External updater** instead of mounting `updater_token` into `app`.

@@ -12,9 +12,8 @@ parallel work from breaking.
 
 - **One branch per task**, named for it (`w10b-rest`, `w11e`). Push as soon as there is a commit —
   unpushed work is invisible, so to everyone else it looks like nothing is happening.
-- **Do not commit on `main` from the shared checkout.** `main` is checked out in
-  `/home/sarel/Documents/Code/BokyDo` and every agent shares it, so a commit there lands on top of
-  whatever anyone else has staged. Work on a branch and merge deliberately.
+- **Do not commit on `main` from a shared checkout.** Keep `main` clean (`<repo-root>`);
+  work on a dedicated branch and merge deliberately.
   The exception is a change everyone needs immediately — a broken-gate fix or a document like this
   one. Land it, push it, and say so on the board.
 - **Stage explicitly** (`git add <paths>`), never `git add -A`. On 2026-10-06 one agent's

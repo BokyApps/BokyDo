@@ -862,6 +862,7 @@
         "checksum": "SHA-256 checksum",
         "description": "Your tasks and habits, with home screen widgets.",
         "download": "Download for Android",
+        "githubReleases": "Download from GitHub Releases",
         "habits": "Habit widgets with check-ins from your home screen.",
         "install": "Install on your phone",
         "loading": "Checking for a download…",
@@ -872,7 +873,7 @@
         "stepSignIn": "Open BokyDo, enter the server address below, and sign in with your existing account.",
         "tasks": "Task widgets for Inbox, Today, Upcoming, or a project.",
         "title": "BokyDo for Android",
-        "unavailable": "The Android download is currently unavailable on this server.",
+        "unavailableNote": "Track updates automatically with Obtainium (https://github.com/BokyApps/BokyDo), or serve a release APK at /downloads/android.json on this host.",
         "updates": "To update, install the newer APK over the existing app. Your sign-in and widgets stay in place.",
         "version": "Version {{version}} · {{size}} MB · Android {{android}} or later"
       },

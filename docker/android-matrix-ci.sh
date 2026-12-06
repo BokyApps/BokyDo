@@ -24,7 +24,7 @@ mkdir -p "$ANDROID_AVD_HOME"
 output="$PWD/android-matrix-results/api$MATRIX_API"
 mkdir -p "$output"
 chmod 700 "$output"
-compose=(docker compose -p bokydo-android-matrix -f compose.yml -f "$task_tmp/compose.yml")
+compose=(docker compose -p bokydo-android-matrix -f compose.yml -f compose.dev.yml -f "$task_tmp/compose.yml")
 cleanup() {
   local status=$?
   if [ "$status" -ne 0 ] && [ -f "$task_tmp/emulator.log" ]; then

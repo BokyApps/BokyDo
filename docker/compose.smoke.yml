@@ -1,6 +1,10 @@
 # Overrides for docker/smoke-test.sh: loopback-only port and an SMTP sink to verify email.
 services:
   app:
+    image: bokydo:local
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
     ports: !override
       - '127.0.0.1:${PORT:-18080}:8080'
 

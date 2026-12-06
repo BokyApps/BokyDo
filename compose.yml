@@ -44,8 +44,7 @@ services:
 
   app:
     <<: *hardening
-    image: bokydo:local
-    build: { context: ., dockerfile: docker/Dockerfile }
+    image: ghcr.io/bokyapps/bokydo:latest
     read_only: true
     tmpfs: ['/tmp:size=64m,mode=1777']
     volumes:
