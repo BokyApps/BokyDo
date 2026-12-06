@@ -148,14 +148,19 @@ class ExploreTest {
         assertEquals("today", (request["query"] as JsonPrimitive).content)
         assertEquals("2026-10-07", ((request["now"] as JsonObject)["date"] as JsonPrimitive).content)
         assertEquals("u1", (request["userId"] as JsonPrimitive).content)
+        assertEquals("Europe/Lisbon", (request["timeZone"] as JsonPrimitive).content)
         val tasks = (request["tasks"] as JsonArray).map { it as JsonObject }
         assertEquals(listOf("1"), tasks.map { (it["id"] as JsonPrimitive).content })
         assertEquals("Buy milk", (tasks[0]["content"] as JsonPrimitive).content)
+        assertTrue("unused description dropped from bridge payload", "description" !in tasks[0])
         assertEquals(listOf("shop"), (tasks[0]["labels"] as JsonArray).map { (it as JsonPrimitive).content })
         assertEquals(
             listOf("Inbox", "Work"),
             (request["projects"] as JsonArray).map { ((it as JsonObject)["name"] as JsonPrimitive).content },
         )
+
+        val syntaxOnly = obj(Filters.request(s, "today", "2026-10-07" to "10:00", includeTasks = false))
+        assertTrue((syntaxOnly["tasks"] as JsonArray).isEmpty())
 
         val ok = Filters.result(
             """{"ok":true,"lists":[{"query":"today","taskIds":["1","gone"]}],"warnings":["No project named “X”"]}""",
@@ -168,6 +173,44 @@ class ExploreTest {
 
         val bad = Filters.result("""{"ok":false,"error":"Unknown filter term"}""", s)
         assertEquals("Unknown filter term", (bad as Filters.Result.Error).message)
+    }
+
+    @Test
+    fun filterRequestUsesPrefsTimezoneAndIncludesWorkspaces() {
+        val uWithPrefTz = obj(
+            """{"id":"u1","username":"bob","inboxProjectId":"inbox","timeZone":"Europe/Lisbon",
+               "preferences":{"weekStart":"monday","timeFormat":"24h","dateFormat":"dmy","smartDateRecognition":true,"timezone":"America/New_York"}}""",
+        )
+        val projWithWs = obj(
+            """{"id":"work","name":"Work","color":"blue","parentId":null,"childOrder":"a1","isInbox":false,
+               "isArchived":false,"isFavorite":false,"role":"editor","workspaceId":"ws1"}""",
+        )
+        val s = AppState.decode(
+            mapOf("projects" to listOf(projWithWs), "tasks" to listOf(task("1"))),
+            mapOf(
+                "user" to uWithPrefTz,
+                "workspaces" to obj("""{"list":[{"id":"ws1","name":"Acme"}]}""")["list"]!!,
+            ),
+        )
+        val req = obj(Filters.request(s, "workspace: Acme", "2026-10-07" to "10:00"))
+        assertEquals("America/New_York", (req["timeZone"] as JsonPrimitive).content)
+        val projects = (req["projects"] as JsonArray).map { it as JsonObject }
+        assertEquals("ws1", (projects.single()["workspaceId"] as JsonPrimitive).content)
+        val workspaces = (req["workspaces"] as JsonArray).map { it as JsonObject }
+        assertEquals("Acme", (workspaces.single()["name"] as JsonPrimitive).content)
+    }
+
+    @Test
+    fun projectRoleHelpersMatchServerCapabilities() {
+        fun roleProj(role: String) = decodeProject(
+            obj("""{"id":"p1","name":"P","color":"blue","parentId":null,"childOrder":"a","isInbox":false,"isArchived":false,"isFavorite":false,"role":"$role"}"""),
+        )
+        assertTrue(roleProj("owner").canModerate)
+        assertTrue(roleProj("admin").canModerate)
+        assertTrue(!roleProj("editor").canModerate)
+        assertTrue(roleProj("commenter").canComment)
+        assertTrue(!roleProj("commenter").writable)
+        assertTrue(!roleProj("viewer").canComment)
     }
 
     // ---- search ----

@@ -22,6 +22,7 @@ private class HabitMemory : HabitStore {
     override fun pendingHabits(owner: String) = if (owner == account) queue.toList() else emptyList()
     override fun enqueueHabit(owner: String, change: HabitCheckIn) { if (owner == account) queue.add(change) }
     override fun acknowledgeHabit(owner: String, uuid: String) { if (owner == account) queue.removeAll { it.uuid == uuid } }
+    override fun clearHabitPending(owner: String, habitId: String) { if (owner == account) queue.removeAll { it.habitId == habitId } }
     override fun habitError(owner: String) = error.takeIf { owner == account }
     override fun setHabitError(owner: String, message: String?) { if (owner == account) error = message }
 }
@@ -140,6 +141,68 @@ class HabitsTest {
         assertEquals(3, habitRows(response, queued, DAY, "sunday").single().progress)
         assertEquals(2, habitRows(response, queued, DAY, "monday").single().progress)
         assertTrue(habitRows(response, queued, DAY, "sunday").single().pending)
+    }
+
+    @Test fun streaksBeyondFourteenDaysArePreservedAndUpdatedOptimistically() {
+        val day = java.time.LocalDate.parse(DAY)
+        val history = (13 downTo 1).map { HabitDay(day.minusDays(it.toLong()).toString(), true) } + HabitDay(DAY, false)
+        val longHabit = habitsFixture(false).habits.single().copy(
+            history = history,
+            streak = HabitStreak(30, "day"),
+        )
+        val resp = HabitsResponse(DAY, listOf(longHabit))
+        val unchanged = habitRows(resp, emptyList(), DAY, "monday").single()
+        assertEquals(30, unchanged.streak)
+        assertEquals(14, unchanged.history.size)
+
+        val checkedToday = habitRows(resp, listOf(HabitCheckIn("q1", HABIT, DAY, true)), DAY, "monday").single()
+        assertEquals(31, checkedToday.streak)
+        assertTrue(checkedToday.history.last().completed)
+    }
+
+    @Test fun createUpdateAndDeleteHabitUpdateCacheAndClearPendingCheckIns() = runBlocking {
+        val store = HabitMemory()
+        var current = habitsFixture().habits.single()
+        val sync = HabitSync(store, { store.account }) { method, path, body ->
+            when {
+                method == "POST" && path == "/api/v1/habits" -> {
+                    current = Habit(
+                        body!!.getValue("id").jsonPrimitive.content,
+                        body.getValue("name").jsonPrimitive.content,
+                        body.getValue("period").jsonPrimitive.content,
+                        body.getValue("target").jsonPrimitive.content.toInt(),
+                        false,
+                        HabitProgress(0, body.getValue("target").jsonPrimitive.content.toInt(), DAY, DAY),
+                        emptyList(),
+                    )
+                    Json.parseToJsonElement("""{"habit":${Json.encodeToString(Habit.serializer(), current)}}""")
+                }
+                method == "PATCH" && path.startsWith("/api/v1/habits/") -> {
+                    current = current.copy(name = body!!.getValue("name").jsonPrimitive.content)
+                    Json.parseToJsonElement("""{"habit":${Json.encodeToString(Habit.serializer(), current)}}""")
+                }
+                method == "DELETE" && path.startsWith("/api/v1/habits/") -> {
+                    store.cache = HabitsResponse(DAY, emptyList())
+                    null
+                }
+                method == "GET" && path == "/api/v1/habits" -> {
+                    asJson(if (store.cache!!.habits.isEmpty()) HabitsResponse(DAY, emptyList()) else HabitsResponse(DAY, listOf(current)))
+                }
+                else -> error("unexpected $method $path")
+            }
+        }
+        val created = sync.createHabit("Meditate", "day", 1)
+        assertEquals("Meditate", created.name)
+        assertEquals(created.id, store.cache!!.habits.single().id)
+
+        val updated = sync.updateHabit(created.id, "Deep breath", "day", 1)
+        assertEquals("Deep breath", updated.name)
+
+        sync.checkIn("one", created.id, DAY, true)
+        assertEquals(1, store.queue.size)
+        sync.deleteHabit(created.id)
+        assertTrue(store.queue.isEmpty())
+        assertTrue(store.cache!!.habits.isEmpty())
     }
 
     @Test fun decodingAcceptsServerMetadataAndEmptyLists() {

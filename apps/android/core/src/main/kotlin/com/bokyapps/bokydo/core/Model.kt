@@ -49,9 +49,12 @@ data class Project(
     val isArchived: Boolean,
     val isFavorite: Boolean,
     val role: String,
+    val workspaceId: String? = null,
 ) {
     /** Roles that may add and change tasks (the server checks again). */
     val writable: Boolean get() = role == "owner" || role == "admin" || role == "editor"
+    val canComment: Boolean get() = writable || role == "commenter"
+    val canModerate: Boolean get() = role == "owner" || role == "admin"
 }
 
 data class Section(val id: String, val projectId: String, val name: String, val sectionOrder: String, val isArchived: Boolean)
@@ -60,6 +63,8 @@ data class Label(val id: String, val name: String, val color: String, val itemOr
 
 /** A saved filter: the query is the web's filter language (`packages/filter-query`). */
 data class Filter(val id: String, val name: String, val query: String, val color: String, val itemOrder: String, val isFavorite: Boolean = false)
+
+data class Workspace(val id: String, val name: String)
 
 /** A comment on a task (or on the project itself). */
 data class Comment(
@@ -100,6 +105,7 @@ data class AppState(
     val people: Map<String, Person>,
     val comments: Map<String, Comment> = emptyMap(),
     val filters: Map<String, Filter> = emptyMap(),
+    val workspaces: Map<String, Workspace> = emptyMap(),
 ) {
     companion object {
         val EMPTY = AppState(null, emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyList(), emptyMap())
@@ -124,6 +130,10 @@ data class AppState(
                 }.associateBy { it.id },
                 comments = all("comments", ::decodeComment).associateBy { it.id },
                 filters = all("filters", ::decodeFilter).associateBy { it.id },
+                workspaces = (snapshots["workspaces"] as? JsonArray).orEmpty().mapNotNull {
+                    val o = it as? JsonObject ?: return@mapNotNull null
+                    Workspace(o.str("id") ?: return@mapNotNull null, o.str("name") ?: return@mapNotNull null)
+                }.associateBy { it.id },
             )
         }
     }
@@ -173,6 +183,7 @@ fun decodeProject(o: JsonObject) = Project(
     isArchived = o.bool("isArchived"),
     isFavorite = o.bool("isFavorite"),
     role = o.str("role") ?: "viewer",
+    workspaceId = o.str("workspaceId"),
 )
 
 fun decodeSection(o: JsonObject) = Section(

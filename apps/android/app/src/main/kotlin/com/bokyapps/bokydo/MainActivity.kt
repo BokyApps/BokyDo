@@ -143,6 +143,7 @@ private fun parseLaunch(intent: Intent?): Launch {
         "inbox" -> Route.Inbox
         "upcoming" -> Route.Upcoming
         "habits" -> Route.Habits
+        "notes" -> Route.Notes
         "settings" -> Route.Settings
         "project" -> intent.getStringExtra(MainActivity.EXTRA_PROJECT_ID)?.let { Route.Project(it) }
         "task" -> intent.getStringExtra(MainActivity.EXTRA_TASK_ID)?.let { Route.TaskDetail(it) }

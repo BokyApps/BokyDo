@@ -407,7 +407,7 @@ private fun FilterDialog(filter: Filter?, state: AppState, onDismiss: () -> Unit
                     problem = null
                     scope.launch {
                         val answer = withContext(Dispatchers.Default) {
-                            app.filterEngine.run(Filters.request(state, query.trim(), localNow(state)))
+                            app.filterEngine.run(Filters.request(state, query.trim(), localNow(state), includeTasks = false))
                         }
                         checking = false
                         if (answer == null) {
@@ -467,13 +467,13 @@ fun FilterScreen(state: AppState, filter: Filter?, today: String, onOpenTask: (S
             ok.warnings.forEach { warning ->
                 item { Text(warning, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall) }
             }
-            for (list in ok.lists) {
-                item { Header(list.query) }
-                items(list.tasks, key = { it.id }) { task ->
+            ok.lists.forEachIndexed { idx, list ->
+                item(key = "fh:$idx") { Header(list.query) }
+                items(list.tasks, key = { "ft:$idx:${it.id}" }) { task ->
                     TaskRow(task, state, today, showProject = true, onOpen = onOpenTask)
                 }
                 if (list.tasks.isEmpty()) {
-                    item { Text("Nothing here.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall) }
+                    item(key = "fe:$idx") { Text("Nothing here.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall) }
                 }
             }
             if (ok.lists.all { it.tasks.isEmpty() }) {
@@ -485,7 +485,7 @@ fun FilterScreen(state: AppState, filter: Filter?, today: String, onOpenTask: (S
 
 /** The comments on a task, and a box to add one. */
 @Composable
-fun CommentsSection(state: AppState, taskId: String, canComment: Boolean) {
+fun CommentsSection(state: AppState, taskId: String, canComment: Boolean, canModerate: Boolean = false) {
     val app = LocalContext.current.app
     val comments = remember(state, taskId) { Views.commentsOf(state, taskId) }
     var text by remember(taskId) { mutableStateOf("") }
@@ -500,16 +500,20 @@ fun CommentsSection(state: AppState, taskId: String, canComment: Boolean) {
         CommentItem(
             comment = comment,
             state = state,
+            canComment = canComment,
+            canModerate = canModerate,
             editing = editing?.id == comment.id,
             onEdit = { editing = comment },
+            onCancel = { editing = null },
             onSave = { draft ->
+                val trimmed = draft.trim()
                 editing = null
-                if (draft.trim() != comment.content) {
+                if (trimmed.isNotEmpty() && trimmed != comment.content) {
                     app.sendAll(
                         listOf(
                             "comment_update" to buildJsonObject {
                                 put("id", comment.id)
-                                put("content", draft.trim())
+                                put("content", trimmed)
                             },
                         ),
                     )
@@ -562,23 +566,28 @@ fun CommentsSection(state: AppState, taskId: String, canComment: Boolean) {
     }
 }
 
-/** One comment: who wrote it, when, and (for your own) edit and delete. */
+/** One comment: who wrote it, when, and edit/delete gated by authorship and role. */
 @Composable
 private fun CommentItem(
     comment: Comment,
     state: AppState,
+    canComment: Boolean,
+    canModerate: Boolean,
     editing: Boolean,
     onEdit: () -> Unit,
+    onCancel: () -> Unit,
     onSave: (String) -> Unit,
     onDelete: () -> Unit,
 ) {
     val mine = comment.userId != null && comment.userId == state.user?.id
+    val canEdit = mine && canComment
+    val canDelete = (mine && canComment) || canModerate
     val author = if (mine) {
         "You"
     } else {
         comment.userId?.let { state.people[it]?.username } ?: "Former member"
     }
-    var draft by remember(comment.id, comment.content) { mutableStateOf(comment.content) }
+    var draft by remember(comment.id, comment.content, editing) { mutableStateOf(comment.content) }
 
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -588,8 +597,10 @@ private fun CommentItem(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (mine) {
+            if (canEdit) {
                 IconButton(onClick = onEdit) { Icon(Icons.Filled.Edit, contentDescription = "Edit comment") }
+            }
+            if (canDelete) {
                 IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, contentDescription = "Delete comment") }
             }
         }
@@ -601,8 +612,11 @@ private fun CommentItem(
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onSave(draft) }) { Text("Save") }
-                TextButton(onClick = onEdit) { Text("Cancel") }
+                Button(enabled = draft.isNotBlank(), onClick = { onSave(draft) }) { Text("Save") }
+                TextButton(onClick = {
+                    draft = comment.content
+                    onCancel()
+                }) { Text("Cancel") }
             }
         } else {
             Text(comment.content, style = MaterialTheme.typography.bodyMedium)
@@ -615,4 +629,4 @@ private fun CommentItem(
 
 /** The user's local date and time in their synced zone (the "now" the filters use). */
 private fun localNow(state: AppState): Pair<String, String> =
-    QuickAdd.localNow(state.user?.timeZone ?: "UTC")
+    QuickAdd.localNow(state.user?.prefs?.timezone ?: state.user?.timeZone ?: "UTC")

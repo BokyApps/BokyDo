@@ -124,6 +124,7 @@ private fun BoardCard(
     val app = LocalContext.current.app
     val prefs = state.prefs()
     val due = task.due?.let { Dates.dueLabel(it, today, prefs) }
+    val canWrite = state.projects[task.projectId]?.let { it.writable && !it.isArchived } ?: false
     Column(
         Modifier
             .fillMaxWidth()
@@ -133,8 +134,9 @@ private fun BoardCard(
         Row(verticalAlignment = Alignment.Top) {
             Checkbox(
                 checked = task.isCompleted,
+                enabled = canWrite,
                 onCheckedChange = { done ->
-                    app.send(if (done) "task_complete" else "task_uncomplete", task.id)
+                    if (canWrite) app.send(if (done) "task_complete" else "task_uncomplete", task.id)
                 },
                 colors = CheckboxDefaults.colors(uncheckedColor = priorityColor(task.priority)),
             )
@@ -155,8 +157,10 @@ private fun BoardCard(
                     )
                 }
             }
-            IconButton(onClick = onMove) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "Move to another section")
+            if (canWrite) {
+                IconButton(onClick = onMove) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Move to another section")
+                }
             }
         }
     }
