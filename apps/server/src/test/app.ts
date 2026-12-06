@@ -73,6 +73,16 @@ export async function testApp(
   };
 }
 
+const cachedTestHashes = new Map<string, Promise<string>>();
+function testPasswordHash(password: string): Promise<string> {
+  let pending = cachedTestHashes.get(password);
+  if (!pending) {
+    pending = hashPassword(password);
+    if (cachedTestHashes.size < 64) cachedTestHashes.set(password, pending);
+  }
+  return pending;
+}
+
 export async function createUser(
   db: DbHandle,
   opts: { username: string; password: string; isAdmin?: boolean; mustChangePassword?: boolean },
@@ -81,7 +91,7 @@ export async function createUser(
   await db.db.insert(users).values({
     id,
     username: opts.username,
-    passwordHash: await hashPassword(opts.password),
+    passwordHash: await testPasswordHash(opts.password),
     isAdmin: opts.isAdmin ?? false,
     mustChangePassword: opts.mustChangePassword ?? false,
   });

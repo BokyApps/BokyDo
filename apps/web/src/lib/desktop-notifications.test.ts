@@ -25,6 +25,7 @@ const notification = (overrides: Partial<AppNotification> = {}): AppNotification
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 

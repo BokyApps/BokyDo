@@ -39,11 +39,16 @@ import { relyingParty } from './webauthn.js';
 type UserRow = typeof users.$inferSelect;
 const MFA_FLOW_TTL_MS = 5 * 60_000;
 const always = { setup: 'always' } as const;
+let dummyHashPromise: Promise<string> | null = null;
+function getDummyHash(): Promise<string> {
+  if (!dummyHashPromise) dummyHashPromise = hashPassword(randomBytes(32).toString('base64url'));
+  return dummyHashPromise;
+}
 
 export async function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const { db, settings, sessions, events, flows, notifier } = deps;
   // Verifying against a real hash when the user doesn't exist keeps response timing uniform.
-  const dummyHash = await hashPassword(randomBytes(32).toString('base64url'));
+  const dummyHash = await getDummyHash();
   const perIp = new RateLimiter({
     windowMs: 15 * 60_000,
     maxPerWindow: 30,

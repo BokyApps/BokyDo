@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
@@ -5,6 +6,7 @@ const pkg = (name: string) =>
   fileURLToPath(new URL(`../../packages/${name}/src/index.ts`, import.meta.url));
 const shared = (file: string) =>
   fileURLToPath(new URL(`../../packages/shared/src/${file}`, import.meta.url));
+const workers = Math.min(4, Math.max(2, availableParallelism()));
 
 export default defineConfig({
   resolve: {
@@ -21,10 +23,11 @@ export default defineConfig({
     },
   },
   test: {
-    // DB integration tests share one database; keep files sequential.
-    fileParallelism: false,
-    // …and take a lock for the whole run, so two runs (several agents share this checkout) cannot
-    // drop each other's schema. See src/test/global-setup.ts.
+    // Keep forks so note-export RSS memory tests and exportSemaphore stay process-isolated while
+    // running 2-4 workers concurrently against per-worker cloned databases.
+    pool: 'forks',
+    fileParallelism: true,
+    maxWorkers: workers,
     globalSetup: ['./src/test/global-setup.ts'],
   },
 });
